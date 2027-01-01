@@ -52,15 +52,17 @@ object RustifyBridge {
         }
     }
 
-    fun snapshotSync(): PlayerSnapshot {
+    fun snapshotSync(): PlayerSnapshot = runCatching {
         val raw = nativeSnapshot()
         val obj = JSONObject(raw)
-        return if (obj.optBoolean("ok", false)) {
+        if (obj.optBoolean("ok", false)) {
             PlayerSnapshot.fromJson(obj.getJSONObject("data"))
         } else {
             PlayerSnapshot.empty()
         }
-    }
+    }.getOrElse { PlayerSnapshot.empty() }
+
+    suspend fun snapshot(): PlayerSnapshot = withContext(Dispatchers.IO) { snapshotSync() }
 
     suspend fun invoke(op: String, block: JSONObject.() -> Unit = {}): Result<JSONObject> =
         withContext(Dispatchers.IO) {
@@ -178,9 +180,6 @@ object RustifyBridge {
 
     suspend fun addToQueue(track: Track): Result<PlayerSnapshot> =
         invoke("add_to_queue") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
-
-    suspend fun playNext(track: Track): Result<PlayerSnapshot> =
-        invoke("play_next") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
 
     suspend fun playUpcoming(index: Int): Result<PlayerSnapshot> =
         invoke("play_upcoming") { put("index", index) }.map(PlayerSnapshot::fromJson)

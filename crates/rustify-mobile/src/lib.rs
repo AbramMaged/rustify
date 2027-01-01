@@ -99,4 +99,30 @@ mod tests {
         assert!(!snap.is_on);
         assert!(snap.upcoming.is_empty());
     }
+
+    #[test]
+    fn snapshot_json_is_always_valid_json() {
+        let engine = MobileEngine::new();
+        let parsed: Value = serde_json::from_str(&engine.snapshot_json()).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["signed_in"], false);
+    }
+
+    #[test]
+    fn mobile_audio_prefs_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("rustify-mobile-prefs-{}", std::process::id()));
+        let path = dir.join("mobile_audio.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = crate::engine::MobileAudioPrefs {
+            quality: "very_high".into(),
+            eq_enabled: true,
+            eq_gains: [3.0, 2.0, 1.0, 0.0, -1.0, -2.0],
+        };
+        crate::engine::save_mobile_audio_prefs(&path, &prefs);
+        let loaded = crate::engine::load_mobile_audio_prefs(&path);
+        assert_eq!(loaded.quality, "very_high");
+        assert!(loaded.eq_enabled);
+        assert_eq!(loaded.eq_gains, prefs.eq_gains);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

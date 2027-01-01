@@ -3,7 +3,7 @@
 use rustify_core::actions::UserProfile;
 use rustify_core::catalog::{
     AlbumPage, ArtistPage, Card, EntityKind, HomeChip, HomeData, HomeSection, LibraryItem,
-    LibraryKind, LibraryV3, PlaylistPage, SearchData, TopResult, Track,
+    LibraryKind, LibraryV3, PlaylistPage, SearchData, Track,
 };
 use rustify_core::login::DeviceCode;
 use rustify_core::lyrics::{LyricLine, Lyrics};
@@ -244,10 +244,6 @@ impl From<&HomeData> for HomeDto {
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchDto {
     pub query: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_card: Option<CardDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_track: Option<TrackDto>,
     pub tracks: Vec<TrackDto>,
     pub albums: Vec<CardDto>,
     pub artists: Vec<CardDto>,
@@ -256,15 +252,8 @@ pub struct SearchDto {
 
 impl From<&SearchData> for SearchDto {
     fn from(s: &SearchData) -> Self {
-        let (top_card, top_track) = match &s.top {
-            Some(TopResult::Card(c)) => (Some(CardDto::from(c)), None),
-            Some(TopResult::Track(t)) => (None, Some(TrackDto::from(t))),
-            None => (None, None),
-        };
         Self {
             query: s.query.clone(),
-            top_card,
-            top_track,
             tracks: s.tracks.iter().map(TrackDto::from).collect(),
             albums: s.albums.iter().map(CardDto::from).collect(),
             artists: s.artists.iter().map(CardDto::from).collect(),

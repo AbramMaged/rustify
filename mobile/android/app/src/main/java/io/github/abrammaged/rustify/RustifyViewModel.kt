@@ -33,7 +33,7 @@ sealed interface DetailContent {
 sealed interface AuthUiState {
     data object Checking : AuthUiState
     data class SignedOut(val message: String? = null) : AuthUiState
-    data class WaitingLogin(val code: DeviceCode, val status: String = "Approve sign-in in your browser") : AuthUiState
+    data class WaitingLogin(val code: DeviceCode) : AuthUiState
     data class SignedIn(val username: String?) : AuthUiState
 }
 
@@ -57,6 +57,7 @@ data class UiState(
     val player: PlayerSnapshot = PlayerSnapshot.empty(),
     val playerExpanded: Boolean = false,
     val likedTracks: Map<String, Boolean> = emptyMap(),
+    val lyricsVisible: Boolean = false,
     val lyricsTrackUri: String? = null,
     val lyrics: LyricsData? = null,
     val lyricsLoading: Boolean = false,
@@ -71,6 +72,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private var loginJob: Job? = null
     private var searchJob: Job? = null
     private var lastCheckedTrackUri: String? = null
+    private var detailSeq: Long = 0
 
     init {
         RustifyBridge.init(app)
@@ -81,13 +83,13 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private fun observePlayback() {
         viewModelScope.launch {
             RustifyBridge.playbackChanged.collect {
-                syncPlayerSnapshot()
+                applySnapshot(RustifyBridge.snapshot())
             }
         }
         viewModelScope.launch {
             while (true) {
                 delay(500)
-                val snap = RustifyBridge.snapshotSync()
+                val snap = RustifyBridge.snapshot()
                 if (snap.signedIn && (snap.isPlaying || snap.audioLoading || snap.nowPlaying != _ui.value.player.nowPlaying)) {
                     applySnapshot(snap)
                 }
@@ -96,20 +98,24 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun syncPlayerSnapshot() {
-        applySnapshot(RustifyBridge.snapshotSync())
+        viewModelScope.launch { applySnapshot(RustifyBridge.snapshot()) }
     }
 
     private fun applySnapshot(snap: PlayerSnapshot) {
-        val prevUri = _ui.value.player.nowPlaying?.uri
+        val prev = _ui.value.player
+        val prevUri = prev.nowPlaying?.uri
+        val prevIsOn = prev.isOn
         _ui.update { it.copy(player = snap) }
-        if (snap.nowPlaying != null) {
-            PlaybackService.sync(getApplication())
-            val uri = snap.nowPlaying.uri
-            if (uri.isNotEmpty() && uri != lastCheckedTrackUri) {
-                lastCheckedTrackUri = uri
-                checkLiked(uri)
+        val currUri = snap.nowPlaying?.uri
+        if (currUri != prevUri || snap.isOn != prevIsOn) {
+            PlaybackService.sync(getApplication(), snap)
+        }
+        if (currUri != null) {
+            if (currUri.isNotEmpty() && currUri != lastCheckedTrackUri) {
+                lastCheckedTrackUri = currUri
+                checkLiked(currUri)
             }
-            if (uri != prevUri && _ui.value.lyricsTrackUri != null) {
+            if (currUri != prevUri && _ui.value.lyricsVisible) {
                 loadLyricsForCurrent()
             }
         }
@@ -288,6 +294,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadDetail(route: DetailRoute) {
+        val seq = ++detailSeq
         viewModelScope.launch {
             val content = when (route) {
                 is DetailRoute.Playlist -> {
@@ -310,7 +317,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     onFailure = { DetailContent.Error(it.message ?: "Failed to load artist") },
                 )
             }
-            if (_ui.value.detailStack.lastOrNull() == route) {
+            if (seq == detailSeq && _ui.value.detailStack.lastOrNull() == route) {
                 _ui.update { it.copy(detailContent = content) }
             }
         }
@@ -375,7 +382,14 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setPlayerExpanded(expanded: Boolean) {
-        _ui.update { it.copy(playerExpanded = expanded) }
+        _ui.update { it.copy(playerExpanded = expanded, lyricsVisible = if (expanded) it.lyricsVisible else false) }
+    }
+
+    fun setLyricsVisible(visible: Boolean) {
+        _ui.update { it.copy(lyricsVisible = visible) }
+        if (visible && _ui.value.lyricsTrackUri != _ui.value.player.nowPlaying?.uri) {
+            loadLyricsForCurrent()
+        }
     }
 
     private fun checkLiked(uri: String) {

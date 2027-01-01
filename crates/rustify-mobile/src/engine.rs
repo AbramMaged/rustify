@@ -11,15 +11,47 @@ use crate::dto::{
 use rustify_core::catalog::{self, Track};
 use rustify_core::login::{self, DevicePoll};
 use rustify_core::{actions, lyrics, spclient, user_data, ApiClient, AuthSession, Pathfinder, SpClient};
-use rustify_player::{Player, PlayerCommand, EQ_BANDS};
-use serde::Deserialize;
+use rustify_player::{Player, PlayerCommand, RepeatMode, EQ_BANDS};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct MobileAudioPrefs {
+    pub quality: String,
+    pub eq_enabled: bool,
+    pub eq_gains: [f32; EQ_BANDS],
+}
+
+impl Default for MobileAudioPrefs {
+    fn default() -> Self {
+        Self {
+            quality: "auto".into(),
+            eq_enabled: false,
+            eq_gains: [0.0; EQ_BANDS],
+        }
+    }
+}
+
+pub(crate) fn load_mobile_audio_prefs(path: &Path) -> MobileAudioPrefs {
+    user_data::read_json_settings(path).unwrap_or_default()
+}
+
+pub(crate) fn save_mobile_audio_prefs(path: &Path, prefs: &MobileAudioPrefs) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(prefs) {
+        let _ = user_data::write_settings(path, &bytes);
+    }
+}
+
+fn mobile_audio_prefs_path() -> PathBuf {
+    user_data::data_dir().join("mobile_audio.json")
+}
 
 static ENGINE: OnceLock<MobileEngine> = OnceLock::new();
 static ANDROID_TZ: RwLock<Option<String>> = RwLock::new(None);
@@ -74,7 +106,6 @@ pub enum Command {
     SetVolume { volume: f32 },
     ToggleShuffle,
     CycleRepeat,
-    PlayNext { track: TrackDto },
     AddToQueue { track: TrackDto },
     PlayUpcoming { index: usize },
     RemoveUpcoming { index: usize },
@@ -133,18 +164,22 @@ impl MobileEngine {
         }
     }
 
-    /// Cheap lock-free-style snapshot of current playback state for UI & MediaSession.
+    /// Cheap snapshot of current playback state for UI & MediaSession.
+    /// Clears the one-shot notifier latch before reading so future transport changes still wake Android.
     pub fn snapshot(&self) -> PlayerSnapshotDto {
         let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(s) => PlayerSnapshotDto::from_state(&s.player.snapshot()),
+            Some(s) => {
+                s.player.acknowledge_playback_change();
+                PlayerSnapshotDto::from_state(&s.player.snapshot())
+            }
             None => PlayerSnapshotDto::signed_out(),
         }
     }
 
     pub fn snapshot_json(&self) -> String {
         serde_json::to_string(&ApiResponse::ok(self.snapshot()))
-            .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#))
+            .unwrap_or_else(|e| err_json(e.to_string()))
     }
 
     /// Executes a JSON-encoded [`Command`] and returns a JSON-encoded [`ApiResponse`].
@@ -174,7 +209,21 @@ impl MobileEngine {
         let prefs = user_data::load_preferences();
         player.set_volume(prefs.volume.clamp(0.0, 1.0));
         player.set_shuffle(prefs.shuffle);
+        player.set_repeat(match prefs.repeat.as_str() {
+            "context" => RepeatMode::Context,
+            "track" => RepeatMode::Track,
+            _ => RepeatMode::Off,
+        });
         player.set_autoplay(prefs.autoplay);
+
+        let audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+        if let Some(q) = quality_from_str(&audio_prefs.quality) {
+            spclient::set_audio_quality(q);
+        }
+        let clamped_gains: [f32; EQ_BANDS] = std::array::from_fn(|i| {
+            audio_prefs.eq_gains[i].clamp(-rustify_player::EQ_MAX_DB, rustify_player::EQ_MAX_DB)
+        });
+        player.set_equalizer(audio_prefs.eq_enabled, clamped_gains);
 
         let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = guard.take() {
@@ -187,8 +236,8 @@ impl MobileEngine {
             player,
             username: username.clone(),
             contexts: HashMap::new(),
-            eq_enabled: false,
-            eq_gains: [0.0; EQ_BANDS],
+            eq_enabled: audio_prefs.eq_enabled,
+            eq_gains: clamped_gains,
         });
         LoginStatusDto {
             state: "signed_in".into(),
@@ -292,8 +341,20 @@ impl MobileEngine {
                     }),
                     DevicePoll::Approved(mut stored) => {
                         if stored.username.is_none() {
-                            stored.username = self.rt.block_on(login::fetch_current_username(&stored.access_token));
+                            stored.username = self
+                                .rt
+                                .block_on(async {
+                                    tokio::time::timeout(
+                                        NETWORK_TIMEOUT,
+                                        login::fetch_current_username(&stored.access_token),
+                                    )
+                                    .await
+                                })
+                                .ok()
+                                .flatten();
                         }
+                        // shortcut: session.json relies on Android app-sandbox 0600 permissions;
+                        // add Android Keystore AES-GCM hook in rustify-core::login before public distribution.
                         login::save_stored_session(&stored).map_err(|e| e.to_string())?;
                         let session = self.run_async(AuthSession::from_default())?;
                         to_val(self.activate_session(session))
@@ -328,8 +389,6 @@ impl MobileEngine {
                 if trimmed.is_empty() {
                     return to_val(SearchDto {
                         query: String::new(),
-                        top_card: None,
-                        top_track: None,
                         tracks: Vec::new(),
                         albums: Vec::new(),
                         artists: Vec::new(),
@@ -398,14 +457,14 @@ impl MobileEngine {
                 Ok(json!({ "liked": liked }))
             }
             Command::PlayContext { label, uri, tracks, start } => {
-                let resolved_tracks = if !tracks.is_empty() {
-                    tracks.into_iter().map(TrackDto::into_track).collect()
-                } else {
+                // Prefer the full cached tracks in Rust to avoid large JNI copies and keep all artist URIs.
+                let cached = {
                     let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .as_ref()
-                        .and_then(|s| s.contexts.get(&uri).cloned())
-                        .unwrap_or_default()
+                    guard.as_ref().and_then(|s| s.contexts.get(&uri).cloned())
+                };
+                let resolved_tracks = match cached {
+                    Some(list) if !list.is_empty() => list,
+                    _ => tracks.into_iter().map(TrackDto::into_track).collect(),
                 };
                 if resolved_tracks.is_empty() {
                     return Err("no tracks available for context".into());
@@ -444,15 +503,30 @@ impl MobileEngine {
                 to_val(self.snapshot())
             }
             Command::ToggleShuffle => {
-                self.require_player()?.toggle_shuffle();
+                let player = self.require_player()?;
+                let next = !player.snapshot().shuffle;
+                player.set_shuffle(next);
+                let mut prefs = user_data::load_preferences();
+                prefs.shuffle = next;
+                let _ = user_data::save_preferences(&prefs);
                 to_val(self.snapshot())
             }
             Command::CycleRepeat => {
-                self.require_player()?.cycle_repeat();
-                to_val(self.snapshot())
-            }
-            Command::PlayNext { track } => {
-                self.require_player()?.play_next(track.into_track());
+                let player = self.require_player()?;
+                let next = match player.snapshot().repeat {
+                    RepeatMode::Off => RepeatMode::Context,
+                    RepeatMode::Context => RepeatMode::Track,
+                    RepeatMode::Track => RepeatMode::Off,
+                };
+                player.set_repeat(next);
+                let mut prefs = user_data::load_preferences();
+                prefs.repeat = match next {
+                    RepeatMode::Off => "off",
+                    RepeatMode::Context => "context",
+                    RepeatMode::Track => "track",
+                }
+                .into();
+                let _ = user_data::save_preferences(&prefs);
                 to_val(self.snapshot())
             }
             Command::AddToQueue { track } => {
@@ -487,6 +561,9 @@ impl MobileEngine {
                 let q = quality_from_str(&quality)
                     .ok_or_else(|| format!("unknown audio quality: {quality}"))?;
                 spclient::set_audio_quality(q);
+                let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                audio_prefs.quality = quality_to_str(q).into();
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &audio_prefs);
                 if let Ok(player) = self.require_player() {
                     player.reload_audio();
                 }
@@ -502,6 +579,11 @@ impl MobileEngine {
                     s.eq_gains = clamped;
                     s.player.set_equalizer(enabled, clamped);
                 }
+                drop(guard);
+                let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                audio_prefs.eq_enabled = enabled;
+                audio_prefs.eq_gains = clamped;
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &audio_prefs);
                 Ok(json!({ "enabled": enabled, "gains": clamped }))
             }
         }

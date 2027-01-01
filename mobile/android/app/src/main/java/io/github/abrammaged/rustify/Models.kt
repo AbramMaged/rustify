@@ -180,8 +180,6 @@ data class HomeData(
 
 data class SearchData(
     val query: String,
-    val topCard: Card?,
-    val topTrack: Track?,
     val tracks: List<Track>,
     val albums: List<Card>,
     val artists: List<Card>,
@@ -190,8 +188,6 @@ data class SearchData(
     companion object {
         fun fromJson(o: JSONObject) = SearchData(
             query = o.optString("query"),
-            topCard = o.optJSONObject("top_card")?.let(Card::fromJson),
-            topTrack = o.optJSONObject("top_track")?.let(Track::fromJson),
             tracks = Track.listFromJson(o.optJSONArray("tracks")),
             albums = Card.listFromJson(o.optJSONArray("albums")),
             artists = Card.listFromJson(o.optJSONArray("artists")),

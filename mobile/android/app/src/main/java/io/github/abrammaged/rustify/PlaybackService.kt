@@ -37,6 +37,7 @@ class PlaybackService : Service() {
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
     private var resumedAfterFocusLoss = false
     private var volumeBeforeDuck = 1f
     private var isForeground = false
@@ -52,27 +53,34 @@ class PlaybackService : Service() {
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
                 resumedAfterFocusLoss = false
-                scope.launch { RustifyBridge.setPaused(true) }
+                scope.launch { RustifyBridge.setPaused(true).onSuccess(::refreshNotification) }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                val snap = RustifyBridge.snapshotSync()
-                resumedAfterFocusLoss = snap.isOn
-                if (snap.isOn) {
-                    scope.launch { RustifyBridge.setPaused(true) }
+                hasAudioFocus = false
+                scope.launch {
+                    val snap = RustifyBridge.snapshot()
+                    resumedAfterFocusLoss = snap.isOn
+                    if (snap.isOn) {
+                        RustifyBridge.setPaused(true).onSuccess(::refreshNotification)
+                    }
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                val snap = RustifyBridge.snapshotSync()
-                volumeBeforeDuck = snap.volume
-                scope.launch { RustifyBridge.setVolume((volumeBeforeDuck * 0.25f).coerceIn(0.05f, 1f)) }
+                scope.launch {
+                    val snap = RustifyBridge.snapshot()
+                    volumeBeforeDuck = snap.volume
+                    RustifyBridge.setVolume((volumeBeforeDuck * 0.25f).coerceIn(0.05f, 1f))
+                }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
                 scope.launch {
                     RustifyBridge.setVolume(volumeBeforeDuck)
                     if (resumedAfterFocusLoss) {
                         resumedAfterFocusLoss = false
-                        RustifyBridge.setPaused(false)
+                        RustifyBridge.setPaused(false).onSuccess(::refreshNotification)
                     }
                 }
             }
@@ -119,21 +127,37 @@ class PlaybackService : Service() {
             isActive = true
         }
 
-        registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        ContextCompat.registerReceiver(
+            this,
+            noisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
 
         scope.launch {
             RustifyBridge.playbackChanged.collect {
-                refreshNotification(RustifyBridge.snapshotSync())
+                refreshNotification(RustifyBridge.snapshot())
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND, false) == true
         when (intent?.action) {
-            ACTION_TOGGLE -> scope.launch { RustifyBridge.togglePause() }
-            ACTION_NEXT -> scope.launch { RustifyBridge.next() }
-            ACTION_PREV -> scope.launch { RustifyBridge.previous() }
-            else -> refreshNotification(RustifyBridge.snapshotSync())
+            ACTION_TOGGLE -> scope.launch { RustifyBridge.togglePause().onSuccess(::refreshNotification) }
+            ACTION_NEXT -> scope.launch { RustifyBridge.next().onSuccess(::refreshNotification) }
+            ACTION_PREV -> scope.launch { RustifyBridge.previous().onSuccess(::refreshNotification) }
+            else -> {
+                val snap = RustifyBridge.snapshotSync()
+                if (startedForeground && (!snap.isOn || snap.nowPlaying == null)) {
+                    // Android 12+ requires startForeground() after startForegroundService() even if playback paused in transit.
+                    enterForeground(buildPlaceholderNotification(snap.nowPlaying))
+                    refreshNotification(snap)
+                    if (snap.nowPlaying == null) stopSelf()
+                } else {
+                    refreshNotification(snap)
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -150,6 +174,7 @@ class PlaybackService : Service() {
     }
 
     private fun requestFocus() {
+        if (hasAudioFocus) return
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -159,12 +184,13 @@ class PlaybackService : Service() {
             .setOnAudioFocusChangeListener(focusListener)
             .build()
         focusRequest = req
-        audioManager.requestAudioFocus(req)
+        hasAudioFocus = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
     private fun abandonFocus() {
         focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         focusRequest = null
+        hasAudioFocus = false
     }
 
     private fun refreshNotification(snap: PlayerSnapshot) {
@@ -210,12 +236,7 @@ class PlaybackService : Service() {
 
         val notification = buildNotification(track, snap.isOn)
         if (snap.isOn) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            isForeground = true
+            enterForeground(notification)
         } else {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, notification)
@@ -225,6 +246,23 @@ class PlaybackService : Service() {
             }
         }
     }
+
+    private fun enterForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        isForeground = true
+    }
+
+    private fun buildPlaceholderNotification(track: Track?): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(track?.title ?: "Rustify")
+            .setContentText(track?.artists ?: "")
+            .setOnlyAlertOnce(true)
+            .build()
 
     private fun stopForegroundCompat() {
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -288,11 +326,12 @@ class PlaybackService : Service() {
         private const val ACTION_PREV = "io.github.abrammaged.rustify.PREV"
         private const val ACTION_TOGGLE = "io.github.abrammaged.rustify.TOGGLE"
         private const val ACTION_NEXT = "io.github.abrammaged.rustify.NEXT"
+        private const val EXTRA_FOREGROUND = "extra_foreground"
 
-        fun sync(context: Context) {
-            val snap = RustifyBridge.snapshotSync()
+        fun sync(context: Context, snap: PlayerSnapshot) {
             val intent = Intent(context, PlaybackService::class.java)
             if (snap.nowPlaying != null && snap.isOn) {
+                intent.putExtra(EXTRA_FOREGROUND, true)
                 ContextCompat.startForegroundService(context, intent)
             } else if (snap.nowPlaying != null) {
                 runCatching { context.startService(intent) }

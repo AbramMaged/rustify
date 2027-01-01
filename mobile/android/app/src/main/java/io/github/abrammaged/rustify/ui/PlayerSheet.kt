@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -318,10 +320,9 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             IconButton(onClick = {
-                panel = if (panel == PlayerPanel.Lyrics) PlayerPanel.Cover else {
-                    vm.loadLyricsForCurrent()
-                    PlayerPanel.Lyrics
-                }
+                val next = if (panel == PlayerPanel.Lyrics) PlayerPanel.Cover else PlayerPanel.Lyrics
+                panel = next
+                vm.setLyricsVisible(next == PlayerPanel.Lyrics)
             }) {
                 Icon(
                     Icons.Rounded.Lyrics,
@@ -330,7 +331,9 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                 )
             }
             IconButton(onClick = {
-                panel = if (panel == PlayerPanel.Queue) PlayerPanel.Cover else PlayerPanel.Queue
+                val next = if (panel == PlayerPanel.Queue) PlayerPanel.Cover else PlayerPanel.Queue
+                panel = next
+                vm.setLyricsVisible(false)
             }) {
                 Icon(
                     Icons.AutoMirrored.Rounded.QueueMusic,
@@ -363,7 +366,14 @@ private fun LyricsView(ui: UiState, vm: RustifyViewModel) {
             val pos = ui.player.positionMs
             val lines = ui.lyrics.lines
             val activeIdx = lines.indexOfLast { it.startMs <= pos }
+            val listState = rememberLazyListState()
+            LaunchedEffect(activeIdx) {
+                if (activeIdx >= 0) {
+                    listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                }
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {

@@ -259,7 +259,7 @@ fun HomeScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) 
             }
         } else {
             val sections = ui.home?.sections.orEmpty().filter { it.cards.isNotEmpty() }
-            items(sections, key = { "${it.title}_${it.uri}" }) { section ->
+            itemsIndexed(sections, key = { idx, s -> "${idx}_${s.uri}_${s.title}" }) { _, section ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (section.title.isNotBlank()) {
                         Text(
@@ -275,7 +275,7 @@ fun HomeScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) 
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(section.cards, key = { "${it.uri}_${it.title}" }) { card ->
+                        itemsIndexed(section.cards, key = { cIdx, c -> "${cIdx}_${c.uri}" }) { _, card ->
                             MediaCard(card = card, onClick = { vm.openCard(card) })
                         }
                     }
@@ -340,7 +340,7 @@ fun SearchScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                             TrackRow(
                                 track = track,
                                 active = ui.player.nowPlaying?.uri == track.uri,
-                                onClick = { vm.playContext("Search: ${res.query}", "search:${res.query}", idx, res.tracks) },
+                                onClick = { vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx) },
                                 onQueue = { vm.addToQueue(track) },
                             )
                         }
@@ -438,7 +438,7 @@ fun LibraryScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValue
                 }
             }
         } else {
-            items(filtered.filter { it.kind != "liked_songs" }, key = { it.uri }) { item ->
+            itemsIndexed(filtered.filter { it.kind != "liked_songs" }, key = { idx, item -> "${idx}_${item.uri}" }) { _, item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -517,7 +517,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                     tracks = p.tracks,
                     activeUri = ui.player.nowPlaying?.uri,
                     bottomPadding = bottomPadding,
-                    onPlayTrack = { idx -> vm.playContext(p.title, p.uri, idx, p.tracks) },
+                    onPlayTrack = { idx -> vm.playContext(p.title, p.uri, idx) },
                     onQueueTrack = vm::addToQueue,
                 )
             }
@@ -530,7 +530,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                     tracks = a.tracks,
                     activeUri = ui.player.nowPlaying?.uri,
                     bottomPadding = bottomPadding,
-                    onPlayTrack = { idx -> vm.playContext(a.title, a.uri, idx, a.tracks) },
+                    onPlayTrack = { idx -> vm.playContext(a.title, a.uri, idx) },
                     onQueueTrack = vm::addToQueue,
                 )
             }
@@ -562,7 +562,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                             }
                             if (a.topTracks.isNotEmpty()) {
                                 Button(
-                                    onClick = { vm.playContext(a.name, a.uri, 0, a.topTracks) },
+                                    onClick = { vm.playContext(a.name, a.uri, 0) },
                                     shape = RoundedCornerShape(24.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = RustifyColors.Accent),
                                 ) {
@@ -579,7 +579,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                             TrackRow(
                                 track = track,
                                 active = ui.player.nowPlaying?.uri == track.uri,
-                                onClick = { vm.playContext(a.name, a.uri, idx, a.topTracks) },
+                                onClick = { vm.playContext(a.name, a.uri, idx) },
                                 onQueue = { vm.addToQueue(track) },
                             )
                         }
@@ -820,7 +820,7 @@ private fun CardRow(cards: List<Card>, onClick: (Card) -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(cards, key = { "${it.uri}_${it.title}" }) { card ->
+        itemsIndexed(cards, key = { idx, c -> "${idx}_${c.uri}" }) { _, card ->
             MediaCard(card = card, onClick = { onClick(card) })
         }
     }
