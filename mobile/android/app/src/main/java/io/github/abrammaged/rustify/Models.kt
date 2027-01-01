@@ -1,5 +1,6 @@
 package io.github.abrammaged.rustify
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,6 +13,7 @@ private fun JSONObject.optLongOrNull(key: String): Long? =
 private fun JSONObject.optIntOrNull(key: String): Int? =
     if (isNull(key) || !has(key)) null else optInt(key)
 
+@Immutable
 data class DeviceCode(
     val deviceCode: String,
     val userCode: String,
@@ -32,6 +34,7 @@ data class DeviceCode(
     }
 }
 
+@Immutable
 data class LoginStatus(
     val state: String,
     val username: String?,
@@ -46,6 +49,7 @@ data class LoginStatus(
     }
 }
 
+@Immutable
 data class Profile(
     val username: String,
     val name: String,
@@ -60,6 +64,7 @@ data class Profile(
     }
 }
 
+@Immutable
 data class Track(
     val uri: String,
     val title: String,
@@ -108,6 +113,7 @@ data class Track(
     }
 }
 
+@Immutable
 data class Card(
     val uri: String,
     val kind: String,
@@ -136,8 +142,10 @@ data class Card(
     }
 }
 
+@Immutable
 data class HomeChip(val id: String, val label: String)
 
+@Immutable
 data class HomeSection(
     val title: String,
     val subtitle: String,
@@ -146,6 +154,7 @@ data class HomeSection(
     val cards: List<Card>,
 )
 
+@Immutable
 data class HomeData(
     val greeting: String,
     val chips: List<HomeChip>,
@@ -178,6 +187,7 @@ data class HomeData(
     }
 }
 
+@Immutable
 data class SearchData(
     val query: String,
     val tracks: List<Track>,
@@ -196,6 +206,7 @@ data class SearchData(
     }
 }
 
+@Immutable
 data class LibraryItem(
     val uri: String,
     val kind: String,
@@ -220,6 +231,7 @@ data class LibraryItem(
     }
 }
 
+@Immutable
 data class PlaylistPage(
     val uri: String,
     val title: String,
@@ -244,6 +256,7 @@ data class PlaylistPage(
     }
 }
 
+@Immutable
 data class AlbumPage(
     val uri: String,
     val title: String,
@@ -268,6 +281,7 @@ data class AlbumPage(
     }
 }
 
+@Immutable
 data class ArtistPage(
     val uri: String,
     val name: String,
@@ -300,8 +314,10 @@ data class ArtistPage(
     }
 }
 
+@Immutable
 data class LyricLine(val startMs: Long, val endMs: Long?, val words: String)
 
+@Immutable
 data class LyricsData(
     val syncType: String,
     val provider: String?,
@@ -329,8 +345,10 @@ data class LyricsData(
     }
 }
 
+@Immutable
 data class UpcomingItem(val source: String, val track: Track)
 
+@Immutable
 data class PlayerSnapshot(
     val signedIn: Boolean,
     val nowPlaying: Track?,
@@ -406,20 +424,95 @@ data class PlayerSnapshot(
     }
 }
 
+object EqConstants {
+    // Matches `rustify_audio::eq::BASIC` and `PRO_FREQ` exactly.
+    val BASIC_INDICES = listOf(1, 3, 5, 7, 8, 11)
+    val BASIC_LABELS = listOf("60 Hz", "150 Hz", "400 Hz", "1 kHz", "2.4 kHz", "15 kHz")
+    val PRO_LABELS = listOf(
+        "30 Hz", "60 Hz", "95 Hz", "150 Hz", "250 Hz", "400 Hz",
+        "630 Hz", "1 kHz", "2.4 kHz", "4.8 kHz", "8 kHz", "15 kHz",
+    )
+    const val MAX_DB = 6f
+
+    // Exact 22 desktop presets from `crates/rustify/src/model.rs::EQ_PRESETS`.
+    val PRESETS: List<Pair<String, List<Float>>> = listOf(
+        "Flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f),
+        "Acoustic" to listOf(4f, 3f, 1f, 1.5f, 2.5f, 2f),
+        "Bass Booster" to listOf(5f, 4f, 3f, 1f, 0f, 0f),
+        "Bass Reducer" to listOf(-3f, -3f, -1f, 0f, 0f, 0f),
+        "Classical" to listOf(4f, 3f, 0f, 0f, 0f, 3f),
+        "Dance" to listOf(5f, 3f, 0f, 1f, 3f, 4f),
+        "Deep" to listOf(4f, 2f, 0f, 1f, 3f, 2f),
+        "Electronic" to listOf(4f, 2f, 0f, 0f, 3f, 5f),
+        "Hip-Hop" to listOf(5f, 3f, 0f, 1f, 2f, 1f),
+        "Jazz" to listOf(3f, 1f, 0f, 1f, 2f, 3f),
+        "Latin" to listOf(3f, 0f, 0f, 1f, 3f, 4f),
+        "Loudness" to listOf(5f, 3f, 0f, 0f, 3f, 4f),
+        "Lounge" to listOf(3f, 0f, 0f, 0f, 2f, 3f),
+        "Piano" to listOf(3f, 1f, 0f, 1f, 2f, 3f),
+        "Pop" to listOf(-1f, -1f, 2f, 3f, 2f, 0f),
+        "R&B" to listOf(4f, 2f, 0f, 1f, 2f, 1f),
+        "Rock" to listOf(4f, 2f, 0f, 1f, 3f, 4f),
+        "Small Speakers" to listOf(4f, 2f, 0f, -1f, -2f, -2f),
+        "Spoken Word" to listOf(-2f, -1f, 0f, 2f, 3f, 1f),
+        "Treble Booster" to listOf(0f, 0f, 0f, 1f, 3f, 5f),
+        "Treble Reducer" to listOf(0f, 0f, 0f, -2f, -3f, -3f),
+        "Vocal Booster" to listOf(-1f, -2f, 0f, 3f, 3f, 2f),
+    )
+
+    val EFFECTS: List<Pair<String, String>> = listOf(
+        "none" to "None",
+        "underwater" to "Underwater",
+        "underwater_wave" to "Underwater Wave",
+        "lo_fi" to "Lo-Fi",
+        "telephone" to "Telephone",
+        "echo" to "Echo",
+        "chorus" to "Chorus",
+        "reverb" to "Reverb",
+    )
+
+    fun expandBasicTo12(basic6: List<Float>): List<Float> {
+        val out = MutableList(12) { 0f }
+        BASIC_INDICES.forEachIndexed { idx, bandIdx ->
+            out[bandIdx] = basic6.getOrElse(idx) { 0f }.coerceIn(-MAX_DB, MAX_DB)
+        }
+        return out
+    }
+}
+
+@Immutable
 data class AudioSettings(
-    val quality: String,
-    val eqEnabled: Boolean,
-    val eqGains: List<Float>,
+    val quality: String = "auto",
+    val normalize: Boolean = true,
+    val volumeLevel: String = "normal",
+    val eqEnabled: Boolean = false,
+    val eqPro: Boolean = false,
+    val eqGains: List<Float> = List(12) { 0f },
+    val eqAutoPreamp: Boolean = true,
+    val eqPreampDb: Float = 0f,
+    val eqEffect: String = "none",
+    val eqPreset: String = "Flat",
 ) {
     companion object {
         fun fromJson(o: JSONObject): AudioSettings {
             val arr = o.optJSONArray("eq_gains") ?: JSONArray()
-            val gains = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
-                .ifEmpty { List(12) { 0f } }
+            val raw = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
+            val gains = when (raw.size) {
+                12 -> raw
+                6 -> EqConstants.expandBasicTo12(raw)
+                else -> List(12) { raw.getOrElse(it) { 0f } }
+            }
             return AudioSettings(
                 quality = o.optString("quality", "auto"),
+                normalize = o.optBoolean("normalize", true),
+                volumeLevel = o.optString("volume_level", "normal"),
                 eqEnabled = o.optBoolean("eq_enabled", false),
+                eqPro = o.optBoolean("eq_pro", false),
                 eqGains = gains,
+                eqAutoPreamp = o.optBoolean("eq_auto_preamp", true),
+                eqPreampDb = o.optDouble("eq_preamp_db", 0.0).toFloat(),
+                eqEffect = o.optString("eq_effect", "none"),
+                eqPreset = o.optString("eq_preset", "Flat"),
             )
         }
     }

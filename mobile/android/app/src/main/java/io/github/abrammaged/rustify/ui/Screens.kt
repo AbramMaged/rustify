@@ -1,6 +1,7 @@
 package io.github.abrammaged.rustify.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -54,6 +54,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +65,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,9 +75,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import io.github.abrammaged.rustify.AppIconManager
 import io.github.abrammaged.rustify.AuthUiState
 import io.github.abrammaged.rustify.Card
 import io.github.abrammaged.rustify.DetailContent
+import io.github.abrammaged.rustify.EqConstants
+import io.github.abrammaged.rustify.R
+import io.github.abrammaged.rustify.RustifyAppIcon
 import io.github.abrammaged.rustify.RustifyViewModel
 import io.github.abrammaged.rustify.Track
 import io.github.abrammaged.rustify.UiState
@@ -95,20 +108,13 @@ fun LoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Box(
+            Image(
+                painter = painterResource(R.drawable.ic_app_glass),
+                contentDescription = "Rustify",
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(RustifyColors.Accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = "Rustify",
-                    tint = Color(0xFF06160B),
-                    modifier = Modifier.size(38.dp),
-                )
-            }
+                    .size(84.dp)
+                    .clip(RoundedCornerShape(20.dp)),
+            )
             Text("Rustify", style = MaterialTheme.typography.headlineMedium, color = RustifyColors.TextPrimary)
             Text(
                 "Native Spotify playback powered by Rustify's Rust engine.",
@@ -188,6 +194,9 @@ fun LoginScreen(
 
 @Composable
 fun HomeScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) {
+    val sections = remember(ui.home) {
+        ui.home?.sections.orEmpty().filter { it.cards.isNotEmpty() }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -258,7 +267,6 @@ fun HomeScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) 
                 }
             }
         } else {
-            val sections = ui.home?.sections.orEmpty().filter { it.cards.isNotEmpty() }
             itemsIndexed(sections, key = { idx, s -> "${idx}_${s.uri}_${s.title}" }) { _, section ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (section.title.isNotBlank()) {
@@ -286,7 +294,12 @@ fun HomeScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) 
 }
 
 @Composable
-fun SearchScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) {
+fun SearchScreen(
+    ui: UiState,
+    activeTrackUri: String?,
+    vm: RustifyViewModel,
+    bottomPadding: PaddingValues,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = ui.searchQuery,
@@ -339,7 +352,7 @@ fun SearchScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                         itemsIndexed(res.tracks.take(15), key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
                             TrackRow(
                                 track = track,
-                                active = ui.player.nowPlaying?.uri == track.uri,
+                                active = activeTrackUri == track.uri,
                                 onClick = { vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx) },
                                 onQueue = { vm.addToQueue(track) },
                             )
@@ -365,9 +378,13 @@ fun SearchScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
 
 @Composable
 fun LibraryScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) {
-    val filters = listOf("all" to "All", "playlist" to "Playlists", "album" to "Albums", "artist" to "Artists")
-    val filtered = ui.library.filter { item ->
-        ui.libraryFilter == "all" || item.kind == ui.libraryFilter
+    val filters = remember {
+        listOf("all" to "All", "playlist" to "Playlists", "album" to "Albums", "artist" to "Artists")
+    }
+    val filtered = remember(ui.library, ui.libraryFilter) {
+        ui.library.filter { item ->
+            item.kind != "liked_songs" && (ui.libraryFilter == "all" || item.kind == ui.libraryFilter)
+        }
     }
 
     LazyColumn(
@@ -438,7 +455,7 @@ fun LibraryScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValue
                 }
             }
         } else {
-            itemsIndexed(filtered.filter { it.kind != "liked_songs" }, key = { idx, item -> "${idx}_${item.uri}" }) { _, item ->
+            itemsIndexed(filtered, key = { idx, item -> "${idx}_${item.uri}" }) { _, item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -449,6 +466,7 @@ fun LibraryScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValue
                     CoverArt(
                         url = item.artUrl,
                         round = item.kind == "artist",
+                        sizeHintDp = 56,
                         modifier = Modifier.size(54.dp),
                     )
                     Spacer(Modifier.width(14.dp))
@@ -476,7 +494,12 @@ fun LibraryScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValue
 }
 
 @Composable
-fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) {
+fun DetailScreen(
+    ui: UiState,
+    activeTrackUri: String?,
+    vm: RustifyViewModel,
+    bottomPadding: PaddingValues,
+) {
     val content = ui.detailContent ?: return
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -515,7 +538,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                     subtitle = listOfNotNull(p.owner.takeIf(String::isNotBlank), "${p.tracks.size} songs").joinToString(" · "),
                     artUrl = p.artUrl,
                     tracks = p.tracks,
-                    activeUri = ui.player.nowPlaying?.uri,
+                    activeUri = activeTrackUri,
                     bottomPadding = bottomPadding,
                     onPlayTrack = { idx -> vm.playContext(p.title, p.uri, idx) },
                     onQueueTrack = vm::addToQueue,
@@ -528,7 +551,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                     subtitle = listOfNotNull(a.artists.takeIf(String::isNotBlank), a.year.takeIf(String::isNotBlank)).joinToString(" · "),
                     artUrl = a.artUrl,
                     tracks = a.tracks,
-                    activeUri = ui.player.nowPlaying?.uri,
+                    activeUri = activeTrackUri,
                     bottomPadding = bottomPadding,
                     onPlayTrack = { idx -> vm.playContext(a.title, a.uri, idx) },
                     onQueueTrack = vm::addToQueue,
@@ -578,7 +601,7 @@ fun DetailScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues
                         itemsIndexed(a.topTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
                             TrackRow(
                                 track = track,
-                                active = ui.player.nowPlaying?.uri == track.uri,
+                                active = activeTrackUri == track.uri,
                                 onClick = { vm.playContext(a.name, a.uri, idx) },
                                 onQueue = { vm.addToQueue(track) },
                             )
@@ -656,18 +679,29 @@ private fun TrackCollectionDetail(
 }
 
 @Composable
-fun SettingsScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValues) {
-    val qualities = listOf(
-        "auto" to "Auto",
-        "lossless" to "Lossless (FLAC)",
-        "very_high" to "Very High (320 kbps)",
-        "high" to "High (160 kbps)",
-        "normal" to "Normal (96 kbps)",
-        "low" to "Low (24 kbps)",
-    )
-    // 6 visual bands mapped onto pairs of Rustify's 12-band DSP EQ.
-    val bandLabels = listOf("60 Hz", "150 Hz", "400 Hz", "1 kHz", "2.4 kHz", "15 kHz")
-    val bandIndices = listOf(listOf(0, 1), listOf(2, 3), listOf(4, 5), listOf(6, 7), listOf(8, 9), listOf(10, 11))
+fun SettingsScreen(
+    ui: UiState,
+    formatLabel: String,
+    sampleRate: Int,
+    vm: RustifyViewModel,
+    bottomPadding: PaddingValues,
+) {
+    val context = LocalContext.current
+    var activeIcon by remember { mutableStateOf(AppIconManager.currentIcon(context)) }
+    val qualities = remember {
+        listOf(
+            Triple("auto", "Automatic", "Adjusts quality to your connection"),
+            Triple("lossless", "Lossless", "Up to 24-bit FLAC · up to 1 GB/hr"),
+            Triple("very_high", "Very High", "320 kbps · 0.14 GB/hr"),
+            Triple("high", "High", "160 kbps · 0.07 GB/hr"),
+            Triple("normal", "Normal", "96 kbps · 0.04 GB/hr"),
+            Triple("low", "Low", "24 kbps · 0.01 GB/hr"),
+        )
+    }
+    val volumeLevels = remember {
+        listOf("loud" to "Loud", "normal" to "Normal", "quiet" to "Quiet")
+    }
+    val audio = ui.audioSettings
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -686,7 +720,7 @@ fun SettingsScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValu
         item {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CoverArt(url = ui.profile?.avatarUrl, round = true, modifier = Modifier.size(52.dp))
+                    CoverArt(url = ui.profile?.avatarUrl, round = true, sizeHintDp = 56, modifier = Modifier.size(52.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             ui.profile?.name?.ifBlank { null }
@@ -708,11 +742,53 @@ fun SettingsScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValu
 
         item {
             SettingsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Normalize volume", style = MaterialTheme.typography.titleMedium, color = RustifyColors.TextPrimary)
+                        Text("All songs play equally loud.", style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                    }
+                    Switch(
+                        checked = audio.normalize,
+                        onCheckedChange = { vm.setNormalize(it, audio.volumeLevel) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RustifyColors.Accent),
+                    )
+                }
+                if (audio.normalize) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        volumeLevels.forEach { (key, label) ->
+                            FilterChip(
+                                selected = audio.volumeLevel == key,
+                                onClick = { vm.setNormalize(true, key) },
+                                label = { Text(label) },
+                                colors = chipColors(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsCard {
                 Text("Streaming quality", style = MaterialTheme.typography.titleMedium, color = RustifyColors.TextPrimary)
+                if (formatLabel.isNotBlank()) {
+                    val rate = if (sampleRate > 0) " · ${sampleRate / 1000} kHz" else ""
+                    Text(
+                        "Currently playing: $formatLabel$rate",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RustifyColors.Accent,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    qualities.forEach { (key, label) ->
-                        val selected = ui.audioSettings.quality == key
+                    qualities.forEach { (key, label, note) ->
+                        val selected = audio.quality == key
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -723,7 +799,10 @@ fun SettingsScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValu
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(label, color = if (selected) RustifyColors.Accent else RustifyColors.TextPrimary)
+                            Column(Modifier.weight(1f)) {
+                                Text(label, color = if (selected) RustifyColors.Accent else RustifyColors.TextPrimary, fontWeight = FontWeight.Medium)
+                                Text(note, style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                            }
                             if (selected) {
                                 Text("Active", style = MaterialTheme.typography.labelMedium, color = RustifyColors.Accent)
                             }
@@ -745,47 +824,217 @@ fun SettingsScreen(ui: UiState, vm: RustifyViewModel, bottomPadding: PaddingValu
                         Text("Equalizer", style = MaterialTheme.typography.titleMedium, color = RustifyColors.TextPrimary)
                     }
                     Switch(
-                        checked = ui.audioSettings.eqEnabled,
-                        onCheckedChange = { enabled -> vm.updateEqualizer(enabled, ui.audioSettings.eqGains) },
+                        checked = audio.eqEnabled,
+                        onCheckedChange = { enabled -> vm.updateEqualizer(enabled = enabled, persist = true) },
                         colors = SwitchDefaults.colors(checkedTrackColor = RustifyColors.Accent),
                     )
                 }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !audio.eqPro,
+                            onClick = { vm.updateEqualizer(pro = false, persist = true) },
+                            label = { Text("Basic (6)") },
+                            colors = chipColors(),
+                        )
+                        FilterChip(
+                            selected = audio.eqPro,
+                            onClick = { vm.updateEqualizer(pro = true, persist = true) },
+                            label = { Text("Pro (12)") },
+                            colors = chipColors(),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            vm.updateEqualizer(
+                                gains = List(12) { 0f },
+                                preset = "Flat",
+                                effect = "none",
+                                persist = true,
+                            )
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Reset", color = RustifyColors.TextSecondary)
+                    }
+                }
+
                 Spacer(Modifier.height(8.dp))
-                val gains = ui.audioSettings.eqGains
-                bandLabels.forEachIndexed { idx, label ->
-                    val pair = bandIndices[idx]
-                    val current = gains.getOrElse(pair[0]) { 0f }
+                Text("Presets", style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                ) {
+                    items(EqConstants.PRESETS, key = { it.first }) { (name, preset6) ->
+                        FilterChip(
+                            selected = audio.eqPreset == name,
+                            onClick = {
+                                vm.updateEqualizer(
+                                    enabled = true,
+                                    gains = EqConstants.expandBasicTo12(preset6),
+                                    preset = name,
+                                    persist = true,
+                                )
+                            },
+                            label = { Text(name) },
+                            colors = chipColors(),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                val bandIndices = if (audio.eqPro) (0 until 12).toList() else EqConstants.BASIC_INDICES
+                val bandLabels = if (audio.eqPro) EqConstants.PRO_LABELS else EqConstants.BASIC_LABELS
+                bandIndices.forEachIndexed { visualIdx, dspIdx ->
+                    val current = audio.eqGains.getOrElse(dspIdx) { 0f }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, modifier = Modifier.width(58.dp), style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                        Text(
+                            bandLabels[visualIdx],
+                            modifier = Modifier.width(56.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RustifyColors.TextSecondary,
+                        )
                         Slider(
                             value = current,
                             onValueChange = { value ->
-                                val next = gains.toMutableList()
+                                val next = audio.eqGains.toMutableList()
                                 while (next.size < 12) next.add(0f)
-                                pair.forEach { next[it] = value }
-                                vm.updateEqualizer(true, next)
+                                next[dspIdx] = value
+                                vm.updateEqualizer(
+                                    enabled = true,
+                                    gains = next,
+                                    preset = "Custom",
+                                    persist = false,
+                                )
                             },
-                            valueRange = -12f..12f,
+                            onValueChangeFinished = {
+                                vm.updateEqualizer(
+                                    enabled = true,
+                                    gains = audio.eqGains,
+                                    preset = "Custom",
+                                    persist = true,
+                                )
+                            },
+                            valueRange = -EqConstants.MAX_DB..EqConstants.MAX_DB,
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(
                                 thumbColor = RustifyColors.Accent,
                                 activeTrackColor = RustifyColors.Accent,
                             ),
                         )
+                        val rounded = (current * 10f).roundToInt() / 10f
                         Text(
-                            "${current.roundToInt()} dB",
-                            modifier = Modifier.width(44.dp),
+                            if (rounded > 0f) "+${rounded} dB" else "$rounded dB",
+                            modifier = Modifier.width(56.dp),
                             style = MaterialTheme.typography.labelMedium,
                             color = RustifyColors.TextSecondary,
                         )
                     }
                 }
-                OutlinedButton(
-                    onClick = { vm.updateEqualizer(ui.audioSettings.eqEnabled, List(12) { 0f }) },
-                    modifier = Modifier.align(Alignment.End),
-                    shape = RoundedCornerShape(20.dp),
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Reset flat", color = RustifyColors.TextSecondary)
+                    Column(Modifier.weight(1f)) {
+                        val preampStr = "%.1f dB".format(audio.eqPreampDb)
+                        Text("Auto preamp ($preampStr)", style = MaterialTheme.typography.bodyMedium, color = RustifyColors.TextPrimary)
+                        Text("Limiter on", style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                    }
+                    Switch(
+                        checked = audio.eqAutoPreamp,
+                        onCheckedChange = { vm.updateEqualizer(autoPreamp = it, persist = true) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RustifyColors.Accent),
+                    )
+                }
+                if (!audio.eqAutoPreamp) {
+                    Slider(
+                        value = audio.eqPreampDb,
+                        onValueChange = { vm.updateEqualizer(autoPreamp = false, preampDb = it, persist = false) },
+                        onValueChangeFinished = { vm.updateEqualizer(autoPreamp = false, preampDb = audio.eqPreampDb, persist = true) },
+                        valueRange = -18f..6f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = RustifyColors.Accent,
+                            activeTrackColor = RustifyColors.Accent,
+                        ),
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text("Sound effect", style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                ) {
+                    items(EqConstants.EFFECTS, key = { it.first }) { (key, label) ->
+                        FilterChip(
+                            selected = audio.eqEffect == key,
+                            onClick = {
+                                vm.updateEqualizer(
+                                    enabled = if (key != "none") true else audio.eqEnabled,
+                                    effect = key,
+                                    persist = true,
+                                )
+                            },
+                            label = { Text(label) },
+                            colors = chipColors(),
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsCard {
+                Text("App icon", style = MaterialTheme.typography.titleMedium, color = RustifyColors.TextPrimary)
+                Text(
+                    "Same icon set as Windows and macOS.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RustifyColors.TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(RustifyAppIcon.entries, key = { it.id }) { icon ->
+                        val selected = activeIcon == icon
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    activeIcon = icon
+                                    AppIconManager.setIcon(context, icon)
+                                    vm.showToast("App icon switched to ${icon.label}")
+                                }
+                                .padding(4.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(icon.previewRes),
+                                contentDescription = icon.label,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) RustifyColors.Accent else RustifyColors.GlassBorder,
+                                        shape = RoundedCornerShape(14.dp),
+                                    ),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                icon.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) RustifyColors.Accent else RustifyColors.TextSecondary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -874,7 +1123,7 @@ fun TrackRow(
             .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverArt(url = track.artUrl, round = false, modifier = Modifier.size(48.dp))
+        CoverArt(url = track.artUrl, round = false, sizeHintDp = 52, modifier = Modifier.size(48.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -905,18 +1154,33 @@ fun TrackRow(
 }
 
 @Composable
-fun CoverArt(url: String?, round: Boolean, modifier: Modifier = Modifier) {
-    val shape = if (round) CircleShape else RoundedCornerShape(10.dp)
+fun CoverArt(
+    url: String?,
+    round: Boolean,
+    modifier: Modifier = Modifier,
+    sizeHintDp: Int = 160,
+) {
+    val shape = if (round) CircleShape else RoundedCornerShape(6.dp)
+    val context = LocalContext.current
+    val decodePx = with(LocalDensity.current) { sizeHintDp.dp.roundToPx().coerceIn(64, 720) }
+    val request = remember(url, decodePx) {
+        url?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(decodePx)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(RustifyColors.SurfaceHigh)
-            .border(1.dp, RustifyColors.GlassBorder, shape),
+            .background(RustifyColors.SurfaceHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (url != null) {
+        if (request != null) {
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

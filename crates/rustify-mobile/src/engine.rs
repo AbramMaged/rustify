@@ -4,14 +4,15 @@
 //! JSON command/response boundary so the Android UI stays decoupled from desktop UI code.
 
 use crate::dto::{
-    quality_from_str, quality_to_str, AlbumDto, ApiResponse, ArtistDto, AudioSettingsDto,
-    DeviceCodeDto, HomeDto, LibraryDto, LoginStatusDto, LyricsDto, PlayerSnapshotDto, PlaylistDto,
-    ProfileDto, SearchDto, TrackDto,
+    eq_config_from_parts, eq_effect_from_str, eq_effect_to_str, normalize_eq_gains,
+    quality_from_str, quality_to_str, volume_level_from_str, volume_level_to_str, AlbumDto,
+    ApiResponse, ArtistDto, AudioSettingsDto, DeviceCodeDto, HomeDto, LibraryDto, LoginStatusDto,
+    LyricsDto, PlayerSnapshotDto, PlaylistDto, ProfileDto, SearchDto, TrackDto,
 };
 use rustify_core::catalog::{self, Track};
 use rustify_core::login::{self, DevicePoll};
 use rustify_core::{actions, lyrics, spclient, user_data, ApiClient, AuthSession, Pathfinder, SpClient};
-use rustify_player::{Player, PlayerCommand, RepeatMode, EQ_BANDS};
+use rustify_player::{EqConfig, Player, PlayerCommand, RepeatMode, VolumeLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -21,20 +22,112 @@ use std::time::Duration;
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_quality() -> String {
+    "auto".into()
+}
+
+fn default_volume_level() -> String {
+    "normal".into()
+}
+
+fn default_effect() -> String {
+    "none".into()
+}
+
+fn default_preset() -> String {
+    "Flat".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct MobileAudioPrefs {
+    #[serde(default = "default_quality")]
     pub quality: String,
+    #[serde(default = "default_true")]
+    pub normalize: bool,
+    #[serde(default = "default_volume_level")]
+    pub volume_level: String,
     pub eq_enabled: bool,
-    pub eq_gains: [f32; EQ_BANDS],
+    pub eq_pro: bool,
+    /// Stored as Vec<f32> so legacy 6-band files upgrade smoothly to 12-band DSP.
+    pub eq_gains: Vec<f32>,
+    #[serde(default = "default_true")]
+    pub eq_auto_preamp: bool,
+    pub eq_preamp_db: f32,
+    #[serde(default = "default_effect")]
+    pub eq_effect: String,
+    #[serde(default = "default_preset")]
+    pub eq_preset: String,
 }
 
 impl Default for MobileAudioPrefs {
     fn default() -> Self {
         Self {
-            quality: "auto".into(),
+            quality: default_quality(),
+            normalize: true,
+            volume_level: default_volume_level(),
             eq_enabled: false,
-            eq_gains: [0.0; EQ_BANDS],
+            eq_pro: false,
+            eq_gains: vec![0.0; 12],
+            eq_auto_preamp: true,
+            eq_preamp_db: 0.0,
+            eq_effect: default_effect(),
+            eq_preset: default_preset(),
+        }
+    }
+}
+
+impl MobileAudioPrefs {
+    pub fn gains_12(&self) -> [f32; 12] {
+        normalize_eq_gains(&self.eq_gains)
+    }
+
+    pub fn to_eq_config(&self) -> EqConfig {
+        eq_config_from_parts(
+            self.eq_enabled,
+            self.eq_pro,
+            self.gains_12(),
+            self.eq_auto_preamp,
+            self.eq_preamp_db,
+            eq_effect_from_str(&self.eq_effect),
+        )
+    }
+
+    pub fn normalize_option(&self) -> Option<VolumeLevel> {
+        if self.normalize {
+            Some(volume_level_from_str(&self.volume_level).unwrap_or(VolumeLevel::Normal))
+        } else {
+            None
+        }
+    }
+
+    pub fn to_dto(&self, live_preamp_db: Option<f32>) -> AudioSettingsDto {
+        AudioSettingsDto {
+            quality: quality_to_str(spclient::audio_quality()).into(),
+            normalize: self.normalize,
+            volume_level: volume_level_to_str(
+                volume_level_from_str(&self.volume_level).unwrap_or(VolumeLevel::Normal),
+            )
+            .into(),
+            eq_enabled: self.eq_enabled,
+            eq_pro: self.eq_pro,
+            eq_gains: self.gains_12(),
+            eq_auto_preamp: self.eq_auto_preamp,
+            eq_preamp_db: if self.eq_auto_preamp {
+                live_preamp_db.unwrap_or(self.eq_preamp_db)
+            } else {
+                self.eq_preamp_db.clamp(-18.0, 6.0)
+            },
+            eq_effect: eq_effect_to_str(eq_effect_from_str(&self.eq_effect)).into(),
+            eq_preset: if self.eq_preset.trim().is_empty() {
+                "Custom".into()
+            } else {
+                self.eq_preset.clone()
+            },
         }
     }
 }
@@ -112,7 +205,23 @@ pub enum Command {
     Stop,
     AudioSettings,
     SetAudioQuality { quality: String },
-    SetEqualizer { enabled: bool, gains: [f32; EQ_BANDS] },
+    SetNormalize { enabled: bool, level: String },
+    SetEqualizer {
+        enabled: bool,
+        #[serde(default)]
+        pro: bool,
+        gains: Vec<f32>,
+        #[serde(default = "default_true")]
+        auto_preamp: bool,
+        #[serde(default)]
+        preamp_db: f32,
+        #[serde(default = "default_effect")]
+        effect: String,
+        #[serde(default = "default_preset")]
+        preset: String,
+        #[serde(default = "default_true")]
+        persist: bool,
+    },
 }
 
 struct SignedIn {
@@ -124,8 +233,7 @@ struct SignedIn {
     /// Tracks cached per context URI so Android can start playback by context URI + index
     /// without re-serializing large track lists back across JNI.
     contexts: HashMap<String, Vec<Track>>,
-    eq_enabled: bool,
-    eq_gains: [f32; EQ_BANDS],
+    audio_prefs: MobileAudioPrefs,
 }
 
 pub struct MobileEngine {
@@ -141,7 +249,7 @@ impl MobileEngine {
 
     pub fn new() -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()
             .expect("mobile tokio runtime");
@@ -216,14 +324,13 @@ impl MobileEngine {
         });
         player.set_autoplay(prefs.autoplay);
 
-        let audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+        let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+        audio_prefs.eq_gains = audio_prefs.gains_12().to_vec();
         if let Some(q) = quality_from_str(&audio_prefs.quality) {
             spclient::set_audio_quality(q);
         }
-        let clamped_gains: [f32; EQ_BANDS] = std::array::from_fn(|i| {
-            audio_prefs.eq_gains[i].clamp(-rustify_player::EQ_MAX_DB, rustify_player::EQ_MAX_DB)
-        });
-        player.set_equalizer(audio_prefs.eq_enabled, clamped_gains);
+        player.normalize(audio_prefs.normalize_option());
+        player.equalizer().configure(audio_prefs.to_eq_config());
 
         let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = guard.take() {
@@ -236,8 +343,7 @@ impl MobileEngine {
             player,
             username: username.clone(),
             contexts: HashMap::new(),
-            eq_enabled: audio_prefs.eq_enabled,
-            eq_gains: clamped_gains,
+            audio_prefs,
         });
         LoginStatusDto {
             state: "signed_in".into(),
@@ -547,44 +653,98 @@ impl MobileEngine {
             }
             Command::AudioSettings => {
                 let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (eq_enabled, eq_gains) = guard
-                    .as_ref()
-                    .map(|s| (s.eq_enabled, s.eq_gains))
-                    .unwrap_or((false, [0.0; EQ_BANDS]));
-                to_val(AudioSettingsDto {
-                    quality: quality_to_str(spclient::audio_quality()).into(),
-                    eq_enabled,
-                    eq_gains,
-                })
+                let dto = match guard.as_ref() {
+                    Some(s) => s.audio_prefs.to_dto(Some(s.player.equalizer().preamp_db())),
+                    None => load_mobile_audio_prefs(&mobile_audio_prefs_path()).to_dto(None),
+                };
+                to_val(dto)
             }
             Command::SetAudioQuality { quality } => {
                 let q = quality_from_str(&quality)
                     .ok_or_else(|| format!("unknown audio quality: {quality}"))?;
                 spclient::set_audio_quality(q);
-                let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
-                audio_prefs.quality = quality_to_str(q).into();
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &audio_prefs);
-                if let Ok(player) = self.require_player() {
-                    player.reload_audio();
-                }
+                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let prefs = if let Some(s) = guard.as_mut() {
+                    s.audio_prefs.quality = quality_to_str(q).into();
+                    s.player.reload_audio();
+                    s.audio_prefs.clone()
+                } else {
+                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    p.quality = quality_to_str(q).into();
+                    p
+                };
+                drop(guard);
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
                 Ok(json!({ "quality": quality_to_str(q) }))
             }
-            Command::SetEqualizer { enabled, gains } => {
-                let clamped: [f32; EQ_BANDS] = std::array::from_fn(|i| {
-                    gains[i].clamp(-rustify_player::EQ_MAX_DB, rustify_player::EQ_MAX_DB)
-                });
+            Command::SetNormalize { enabled, level } => {
+                let lvl = volume_level_from_str(&level)
+                    .ok_or_else(|| format!("unknown volume level: {level}"))?;
                 let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(s) = guard.as_mut() {
-                    s.eq_enabled = enabled;
-                    s.eq_gains = clamped;
-                    s.player.set_equalizer(enabled, clamped);
-                }
+                let dto = if let Some(s) = guard.as_mut() {
+                    s.audio_prefs.normalize = enabled;
+                    s.audio_prefs.volume_level = volume_level_to_str(lvl).into();
+                    s.player.normalize(s.audio_prefs.normalize_option());
+                    let prefs = s.audio_prefs.clone();
+                    let dto = s.audio_prefs.to_dto(Some(s.player.equalizer().preamp_db()));
+                    drop(guard);
+                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    dto
+                } else {
+                    let mut prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    prefs.normalize = enabled;
+                    prefs.volume_level = volume_level_to_str(lvl).into();
+                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    prefs.to_dto(None)
+                };
+                to_val(dto)
+            }
+            Command::SetEqualizer {
+                enabled,
+                pro,
+                gains,
+                auto_preamp,
+                preamp_db,
+                effect,
+                preset,
+                persist,
+            } => {
+                let clamped = normalize_eq_gains(&gains);
+                let parsed_effect = eq_effect_from_str(&effect);
+                let clean_preamp = if preamp_db.is_finite() {
+                    preamp_db.clamp(-18.0, 6.0)
+                } else {
+                    0.0
+                };
+                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let (prefs, dto) = if let Some(s) = guard.as_mut() {
+                    s.audio_prefs.eq_enabled = enabled;
+                    s.audio_prefs.eq_pro = pro;
+                    s.audio_prefs.eq_gains = clamped.to_vec();
+                    s.audio_prefs.eq_auto_preamp = auto_preamp;
+                    s.audio_prefs.eq_preamp_db = clean_preamp;
+                    s.audio_prefs.eq_effect = eq_effect_to_str(parsed_effect).into();
+                    s.audio_prefs.eq_preset = preset;
+                    s.player.equalizer().configure(s.audio_prefs.to_eq_config());
+                    let live_preamp = s.player.equalizer().preamp_db();
+                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live_preamp)))
+                } else {
+                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    p.eq_enabled = enabled;
+                    p.eq_pro = pro;
+                    p.eq_gains = clamped.to_vec();
+                    p.eq_auto_preamp = auto_preamp;
+                    p.eq_preamp_db = clean_preamp;
+                    p.eq_effect = eq_effect_to_str(parsed_effect).into();
+                    p.eq_preset = preset;
+                    let dto = p.to_dto(None);
+                    (p, dto)
+                };
                 drop(guard);
-                let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
-                audio_prefs.eq_enabled = enabled;
-                audio_prefs.eq_gains = clamped;
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &audio_prefs);
-                Ok(json!({ "enabled": enabled, "gains": clamped }))
+                if persist {
+                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                }
+                to_val(dto)
             }
         }
     }

@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,6 +52,8 @@ import io.github.abrammaged.rustify.ui.RustifyColors
 import io.github.abrammaged.rustify.ui.RustifyTheme
 import io.github.abrammaged.rustify.ui.SearchScreen
 import io.github.abrammaged.rustify.ui.SettingsScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val notifyPermission = registerForActivityResult(
@@ -83,7 +86,22 @@ private fun RustifyRoot(
     vm: RustifyViewModel = viewModel(),
 ) {
     val ui by vm.ui.collectAsState()
+    val activeTrackUri by remember(vm) {
+        vm.playback.map { it.nowPlaying?.uri }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val formatInfo by remember(vm) {
+        vm.playback.map { it.formatLabel to it.sampleRate }.distinctUntilChanged()
+    }.collectAsState(initial = "" to 0)
     val snackbar = remember { SnackbarHostState() }
+    val tabStateHolder = rememberSaveableStateHolder()
+    val tabs = remember {
+        listOf(
+            Triple(MainTab.Home, "Home", Icons.Rounded.Home),
+            Triple(MainTab.Search, "Search", Icons.Rounded.Search),
+            Triple(MainTab.Library, "Library", Icons.Rounded.LibraryMusic),
+            Triple(MainTab.Settings, "Settings", Icons.Rounded.Settings),
+        )
+    }
 
     LaunchedEffect(ui.toast) {
         val msg = ui.toast ?: return@LaunchedEffect
@@ -116,22 +134,17 @@ private fun RustifyRoot(
             bottomBar = {
                 Column(
                     modifier = Modifier
-                        .background(RustifyColors.Background)
+                        .background(Color(0xF0000000))
                         .navigationBarsPadding(),
                 ) {
                     MiniPlayerBar(
-                        player = ui.player,
+                        playbackFlow = vm.playback,
+                        positionFlow = vm.positionMs,
                         onExpand = { vm.setPlayerExpanded(true) },
                         onTogglePause = vm::togglePause,
                         onNext = vm::next,
                     )
-                    NavigationBar(containerColor = RustifyColors.Surface) {
-                        val tabs = listOf(
-                            Triple(MainTab.Home, "Home", Icons.Rounded.Home),
-                            Triple(MainTab.Search, "Search", Icons.Rounded.Search),
-                            Triple(MainTab.Library, "Library", Icons.Rounded.LibraryMusic),
-                            Triple(MainTab.Settings, "Settings", Icons.Rounded.Settings),
-                        )
+                    NavigationBar(containerColor = Color.Transparent) {
                         tabs.forEach { (tab, label, icon) ->
                             val selected = ui.tab == tab && ui.detailStack.isEmpty()
                             NavigationBarItem(
@@ -140,11 +153,11 @@ private fun RustifyRoot(
                                 icon = { Icon(icon, contentDescription = label) },
                                 label = { Text(label) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = RustifyColors.Accent,
-                                    selectedTextColor = RustifyColors.Accent,
+                                    selectedIconColor = RustifyColors.TextPrimary,
+                                    selectedTextColor = RustifyColors.TextPrimary,
                                     unselectedIconColor = RustifyColors.TextSecondary,
                                     unselectedTextColor = RustifyColors.TextSecondary,
-                                    indicatorColor = Color(0x1E1ED760),
+                                    indicatorColor = Color.Transparent,
                                 ),
                             )
                         }
@@ -159,13 +172,31 @@ private fun RustifyRoot(
                     .padding(top = innerPadding.calculateTopPadding()),
             ) {
                 if (ui.detailStack.isNotEmpty()) {
-                    DetailScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
+                    DetailScreen(
+                        ui = ui,
+                        activeTrackUri = activeTrackUri,
+                        vm = vm,
+                        bottomPadding = innerPadding,
+                    )
                 } else {
-                    when (ui.tab) {
-                        MainTab.Home -> HomeScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
-                        MainTab.Search -> SearchScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
-                        MainTab.Library -> LibraryScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
-                        MainTab.Settings -> SettingsScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
+                    tabStateHolder.SaveableStateProvider(ui.tab.name) {
+                        when (ui.tab) {
+                            MainTab.Home -> HomeScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
+                            MainTab.Search -> SearchScreen(
+                                ui = ui,
+                                activeTrackUri = activeTrackUri,
+                                vm = vm,
+                                bottomPadding = innerPadding,
+                            )
+                            MainTab.Library -> LibraryScreen(ui = ui, vm = vm, bottomPadding = innerPadding)
+                            MainTab.Settings -> SettingsScreen(
+                                ui = ui,
+                                formatLabel = formatInfo.first,
+                                sampleRate = formatInfo.second,
+                                vm = vm,
+                                bottomPadding = innerPadding,
+                            )
+                        }
                     }
                 }
             }

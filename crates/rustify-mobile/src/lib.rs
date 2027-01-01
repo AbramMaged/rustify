@@ -11,9 +11,13 @@ mod android;
 
 #[cfg(test)]
 mod tests {
-    use crate::dto::{quality_from_str, quality_to_str, PlayerSnapshotDto, TrackDto};
+    use crate::dto::{
+        eq_effect_from_str, eq_effect_to_str, normalize_eq_gains, quality_from_str, quality_to_str,
+        volume_level_from_str, volume_level_to_str, PlayerSnapshotDto, TrackDto,
+    };
     use crate::engine::MobileEngine;
     use rustify_core::spclient::AudioQuality;
+    use rustify_player::{EqEffect, VolumeLevel, BASIC};
     use serde_json::Value;
 
     #[test]
@@ -115,14 +119,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let prefs = crate::engine::MobileAudioPrefs {
             quality: "very_high".into(),
+            normalize: false,
+            volume_level: "loud".into(),
             eq_enabled: true,
-            eq_gains: [3.0, 2.0, 1.0, 0.0, -1.0, -2.0],
+            eq_pro: true,
+            eq_gains: vec![3.0, 2.0, 1.0, 0.0, -1.0, -2.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0],
+            eq_auto_preamp: false,
+            eq_preamp_db: -2.5,
+            eq_effect: "reverb".into(),
+            eq_preset: "Deep".into(),
         };
         crate::engine::save_mobile_audio_prefs(&path, &prefs);
         let loaded = crate::engine::load_mobile_audio_prefs(&path);
         assert_eq!(loaded.quality, "very_high");
+        assert!(!loaded.normalize);
+        assert_eq!(loaded.volume_level, "loud");
         assert!(loaded.eq_enabled);
-        assert_eq!(loaded.eq_gains, prefs.eq_gains);
+        assert!(loaded.eq_pro);
+        assert_eq!(loaded.gains_12(), [3.0, 2.0, 1.0, 0.0, -1.0, -2.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0]);
+        assert!(!loaded.eq_auto_preamp);
+        assert_eq!(loaded.eq_preamp_db, -2.5);
+        assert_eq!(loaded.eq_effect, "reverb");
+        assert_eq!(loaded.eq_preset, "Deep");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eq_handles_both_6_band_basic_and_12_band_pro_with_clamping() {
+        let from_six = normalize_eq_gains(&[10.0, 2.0, 0.0, 1.0, 3.0, -12.0]);
+        assert_eq!(from_six[BASIC[0]], 6.0);
+        assert_eq!(from_six[BASIC[1]], 2.0);
+        assert_eq!(from_six[BASIC[5]], -6.0);
+        assert_eq!(from_six[0], 0.0);
+
+        let engine = MobileEngine::new();
+        let raw = engine.dispatch_json(
+            r#"{"op":"set_equalizer","enabled":true,"pro":true,"gains":[1,2,3,4,5,6,-1,-2,-3,-4,-5,-6],"auto_preamp":true,"effect":"Lo-Fi","preset":"Custom","persist":false}"#,
+        );
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["eq_enabled"], true);
+        assert_eq!(parsed["data"]["eq_pro"], true);
+        assert_eq!(parsed["data"]["eq_effect"], "lo_fi");
+        assert_eq!(parsed["data"]["eq_gains"].as_array().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn eq_effects_and_volume_levels_roundtrip() {
+        for e in EqEffect::ALL {
+            assert_eq!(eq_effect_from_str(eq_effect_to_str(e)), e);
+            assert_eq!(eq_effect_from_str(e.label()), e);
+        }
+        for v in VolumeLevel::ALL {
+            assert_eq!(volume_level_from_str(volume_level_to_str(v)), Some(v));
+        }
     }
 }

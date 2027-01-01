@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -20,17 +21,22 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.media.app.NotificationCompat.MediaStyle
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Foreground playback service owning Android's MediaSession, lockscreen notification,
- * audio focus, and headphone-unplug handling while Rust's `rustify_player::Player`
- * produces audio.
+ * Foreground playback service owning Android's MediaSession, lockscreen artwork & notification,
+ * audio focus, and headphone-unplug handling while Rust's `rustify_player::Player` produces audio.
  */
 class PlaybackService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -41,6 +47,11 @@ class PlaybackService : Service() {
     private var resumedAfterFocusLoss = false
     private var volumeBeforeDuck = 1f
     private var isForeground = false
+
+    private var lastSnap: PlayerSnapshot? = null
+    private var cachedArtUrl: String? = null
+    private var cachedArtBitmap: Bitmap? = null
+    private var artLoadJob: Job? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -143,19 +154,20 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val startedForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND, false) == true
+        if (startedForeground && !isForeground) {
+            // Satisfy Android 12+ startForeground() immediately without blocking the main thread on JNI.
+            enterForeground(buildPlaceholderNotification(lastSnap?.nowPlaying))
+        }
         when (intent?.action) {
             ACTION_TOGGLE -> scope.launch { RustifyBridge.togglePause().onSuccess(::refreshNotification) }
             ACTION_NEXT -> scope.launch { RustifyBridge.next().onSuccess(::refreshNotification) }
             ACTION_PREV -> scope.launch { RustifyBridge.previous().onSuccess(::refreshNotification) }
-            else -> {
-                val snap = RustifyBridge.snapshotSync()
-                if (startedForeground && (!snap.isOn || snap.nowPlaying == null)) {
-                    // Android 12+ requires startForeground() after startForegroundService() even if playback paused in transit.
-                    enterForeground(buildPlaceholderNotification(snap.nowPlaying))
-                    refreshNotification(snap)
-                    if (snap.nowPlaying == null) stopSelf()
-                } else {
-                    refreshNotification(snap)
+            else -> scope.launch {
+                val snap = RustifyBridge.snapshot()
+                refreshNotification(snap)
+                if (snap.nowPlaying == null) {
+                    stopForegroundCompat()
+                    stopSelf()
                 }
             }
         }
@@ -165,6 +177,7 @@ class PlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        artLoadJob?.cancel()
         unregisterReceiver(noisyReceiver)
         abandonFocus()
         mediaSession.isActive = false
@@ -194,8 +207,10 @@ class PlaybackService : Service() {
     }
 
     private fun refreshNotification(snap: PlayerSnapshot) {
+        lastSnap = snap
         val track = snap.nowPlaying
         if (track == null) {
+            artLoadJob?.cancel()
             if (isForeground) {
                 stopForegroundCompat()
             }
@@ -206,13 +221,53 @@ class PlaybackService : Service() {
             requestFocus()
         }
 
-        val metadata = MediaMetadataCompat.Builder()
+        val url = track.artUrl
+        val art = if (url != null && url == cachedArtUrl) cachedArtBitmap else null
+        postMediaAndNotification(snap, track, art)
+
+        if (url != null && url != cachedArtUrl) {
+            artLoadJob?.cancel()
+            artLoadJob = scope.launch {
+                val bmp = loadArtBitmap(url)
+                if (bmp != null && lastSnap?.nowPlaying?.artUrl == url) {
+                    cachedArtUrl = url
+                    cachedArtBitmap = bmp
+                    val current = lastSnap ?: snap
+                    val currentTrack = current.nowPlaying ?: track
+                    postMediaAndNotification(current, currentTrack, bmp)
+                }
+            }
+        } else if (url == null) {
+            artLoadJob?.cancel()
+            cachedArtUrl = null
+            cachedArtBitmap = null
+        }
+    }
+
+    private suspend fun loadArtBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = ImageRequest.Builder(this@PlaybackService)
+                .data(url)
+                .size(512)
+                // Software bitmap is required for MediaSession / Notification Binder IPC.
+                .allowHardware(false)
+                .build()
+            val result = imageLoader.execute(request) as? SuccessResult ?: return@runCatching null
+            result.drawable.toBitmap()
+        }.getOrNull()
+    }
+
+    private fun postMediaAndNotification(snap: PlayerSnapshot, track: Track, art: Bitmap?) {
+        val metaBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track.title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track.artists)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, track.albumName ?: "")
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, snap.durationMs)
-            .build()
-        mediaSession.setMetadata(metadata)
+        if (art != null) {
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, art)
+        }
+        mediaSession.setMetadata(metaBuilder.build())
 
         val stateCode = when {
             snap.audioLoading -> PlaybackStateCompat.STATE_BUFFERING
@@ -234,7 +289,7 @@ class PlaybackService : Service() {
                 .build()
         )
 
-        val notification = buildNotification(track, snap.isOn)
+        val notification = buildNotification(track, snap.isOn, art)
         if (snap.isOn) {
             enterForeground(notification)
         } else {
@@ -269,7 +324,7 @@ class PlaybackService : Service() {
         isForeground = false
     }
 
-    private fun buildNotification(track: Track, isOn: Boolean): Notification {
+    private fun buildNotification(track: Track, isOn: Boolean, art: Bitmap?): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -288,7 +343,7 @@ class PlaybackService : Service() {
         val playPauseIcon = if (isOn) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = if (isOn) "Pause" else "Play"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(track.title)
             .setContentText(track.artists)
@@ -305,7 +360,10 @@ class PlaybackService : Service() {
                     .setMediaSession(mediaSession.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
-            .build()
+        if (art != null) {
+            builder.setLargeIcon(art)
+        }
+        return builder.build()
     }
 
     private fun createChannel() {

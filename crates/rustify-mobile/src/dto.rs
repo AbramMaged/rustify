@@ -8,7 +8,10 @@ use rustify_core::catalog::{
 use rustify_core::login::DeviceCode;
 use rustify_core::lyrics::{LyricLine, Lyrics};
 use rustify_core::spclient::AudioQuality;
-use rustify_player::{PlayerState, RepeatMode, UpcomingItem, UpcomingSource, EQ_BANDS};
+use rustify_player::{
+    EqConfig, EqEffect, PlayerState, RepeatMode, UpcomingItem, UpcomingSource, VolumeLevel, BASIC,
+    EQ_MAX_DB,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize)]
@@ -106,7 +109,7 @@ impl From<&Track> for TrackDto {
             album_name: t.album.as_ref().map(|a| a.name.clone()),
             album_uri: t.album.as_ref().map(|a| a.uri.clone()).filter(|u| !u.is_empty()),
             duration_ms: t.duration_ms,
-            art_url: t.art.pick(300),
+            art_url: t.art.pick(640),
             color: t.color,
             playable: t.is_playable(),
             explicit: t.explicit,
@@ -131,8 +134,8 @@ impl TrackDto {
             Some(url) if !url.is_empty() => rustify_core::catalog::ImageSet {
                 sources: vec![rustify_core::catalog::ImageSource {
                     url,
-                    width: Some(300),
-                    height: Some(300),
+                    width: Some(640),
+                    height: Some(640),
                 }],
             },
             _ => Default::default(),
@@ -542,8 +545,103 @@ impl PlayerSnapshotDto {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioSettingsDto {
     pub quality: String,
+    pub normalize: bool,
+    pub volume_level: String,
     pub eq_enabled: bool,
-    pub eq_gains: [f32; EQ_BANDS],
+    pub eq_pro: bool,
+    pub eq_gains: [f32; 12],
+    pub eq_auto_preamp: bool,
+    pub eq_preamp_db: f32,
+    pub eq_effect: String,
+    pub eq_preset: String,
+}
+
+pub fn normalize_eq_gains(raw: &[f32]) -> [f32; 12] {
+    let clamp = |v: f32| if v.is_finite() { v.clamp(-EQ_MAX_DB, EQ_MAX_DB) } else { 0.0 };
+    let mut out = [0.0f32; 12];
+    if raw.len() == BASIC.len() {
+        for (&idx, &g) in BASIC.iter().zip(raw.iter()) {
+            out[idx] = clamp(g);
+        }
+    } else {
+        for (dst, &src) in out.iter_mut().zip(raw.iter()) {
+            *dst = clamp(src);
+        }
+    }
+    out
+}
+
+pub fn eq_config_from_parts(
+    enabled: bool,
+    pro: bool,
+    gains: [f32; 12],
+    auto_preamp: bool,
+    preamp_db: f32,
+    effect: EqEffect,
+) -> EqConfig {
+    let mut active_gains = [0.0f32; 12];
+    if pro {
+        active_gains = gains;
+    } else {
+        for &idx in &BASIC {
+            active_gains[idx] = gains[idx];
+        }
+    }
+    EqConfig {
+        enabled,
+        gains: active_gains,
+        preamp: if auto_preamp {
+            None
+        } else {
+            Some(if preamp_db.is_finite() { preamp_db.clamp(-18.0, 6.0) } else { 0.0 })
+        },
+        room: 0.0,
+        effect,
+    }
+}
+
+pub fn eq_effect_to_str(e: EqEffect) -> &'static str {
+    match e {
+        EqEffect::None => "none",
+        EqEffect::Underwater => "underwater",
+        EqEffect::UnderwaterWave => "underwater_wave",
+        EqEffect::LoFi => "lo_fi",
+        EqEffect::Telephone => "telephone",
+        EqEffect::Echo => "echo",
+        EqEffect::Chorus => "chorus",
+        EqEffect::Reverb => "reverb",
+    }
+}
+
+pub fn eq_effect_from_str(s: &str) -> EqEffect {
+    let norm = s.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match norm.as_str() {
+        "underwater" => EqEffect::Underwater,
+        "underwater_wave" | "underwaterwave" => EqEffect::UnderwaterWave,
+        "lo_fi" | "lofi" => EqEffect::LoFi,
+        "telephone" => EqEffect::Telephone,
+        "echo" => EqEffect::Echo,
+        "chorus" => EqEffect::Chorus,
+        "reverb" => EqEffect::Reverb,
+        _ => EqEffect::None,
+    }
+}
+
+pub fn volume_level_to_str(v: VolumeLevel) -> &'static str {
+    match v {
+        VolumeLevel::Loud => "loud",
+        VolumeLevel::Normal => "normal",
+        VolumeLevel::Quiet => "quiet",
+    }
+}
+
+pub fn volume_level_from_str(s: &str) -> Option<VolumeLevel> {
+    Some(match s.trim().to_ascii_lowercase().as_str() {
+        "loud" => VolumeLevel::Loud,
+        "normal" => VolumeLevel::Normal,
+        "quiet" => VolumeLevel::Quiet,
+        _ => return None,
+    })
 }
 
 pub fn quality_to_str(q: AudioQuality) -> &'static str {

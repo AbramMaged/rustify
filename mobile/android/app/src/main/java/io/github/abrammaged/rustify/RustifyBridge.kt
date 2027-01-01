@@ -196,9 +196,30 @@ object RustifyBridge {
     suspend fun setAudioQuality(quality: String): Result<String> =
         invoke("set_audio_quality") { put("quality", quality) }.map { it.optString("quality", quality) }
 
-    suspend fun setEqualizer(enabled: Boolean, gains: List<Float>): Result<Unit> =
+    suspend fun setNormalize(enabled: Boolean, level: String): Result<AudioSettings> =
+        invoke("set_normalize") {
+            put("enabled", enabled)
+            put("level", level)
+        }.map(AudioSettings::fromJson)
+
+    suspend fun setEqualizer(
+        enabled: Boolean,
+        pro: Boolean,
+        gains: List<Float>,
+        autoPreamp: Boolean,
+        preampDb: Float,
+        effect: String,
+        preset: String,
+        persist: Boolean = true,
+    ): Result<AudioSettings> =
         invoke("set_equalizer") {
             put("enabled", enabled)
+            put("pro", pro)
             put("gains", JSONArray(gains.map { it.toDouble() }))
-        }.map { }
+            put("auto_preamp", autoPreamp)
+            put("preamp_db", preampDb.toDouble())
+            put("effect", effect)
+            put("preset", preset)
+            put("persist", persist)
+        }.map(AudioSettings::fromJson)
 }

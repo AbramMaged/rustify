@@ -90,4 +90,42 @@ class ModelsTest {
         val parsed = Track.fromJson(track.toJson())
         assertEquals(track, parsed)
     }
+
+    @Test
+    fun audioSettingsParses12BandProEqAndNormalizeContract() {
+        val sample = JSONObject(
+            """
+            {
+              "quality": "lossless",
+              "normalize": true,
+              "volume_level": "loud",
+              "eq_enabled": true,
+              "eq_pro": true,
+              "eq_gains": [0, 4, 0, 2, 0, 0, 0, 1, 3, 0, 0, 2],
+              "eq_auto_preamp": true,
+              "eq_preamp_db": -3.2,
+              "eq_effect": "reverb",
+              "eq_preset": "Deep"
+            }
+            """.trimIndent()
+        )
+        val settings = AudioSettings.fromJson(sample)
+        assertEquals("lossless", settings.quality)
+        assertTrue(settings.normalize)
+        assertEquals("loud", settings.volumeLevel)
+        assertTrue(settings.eqEnabled)
+        assertTrue(settings.eqPro)
+        assertEquals(12, settings.eqGains.size)
+        assertEquals(4f, settings.eqGains[1], 0.001f)
+        assertEquals(2f, settings.eqGains[11], 0.001f)
+        assertEquals("reverb", settings.eqEffect)
+        assertEquals("Deep", settings.eqPreset)
+        assertEquals(-3.2f, settings.eqPreampDb, 0.001f)
+
+        val expanded = EqConstants.expandBasicTo12(listOf(4f, 2f, 0f, 1f, 3f, 2f))
+        assertEquals(12, expanded.size)
+        assertEquals(4f, expanded[EqConstants.BASIC_INDICES[0]], 0.001f)
+        assertEquals(2f, expanded[EqConstants.BASIC_INDICES[5]], 0.001f)
+        assertEquals(0f, expanded[0], 0.001f)
+    }
 }

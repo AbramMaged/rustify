@@ -1,6 +1,5 @@
 package io.github.abrammaged.rustify.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +45,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,42 +64,47 @@ import androidx.compose.ui.unit.sp
 import io.github.abrammaged.rustify.PlayerSnapshot
 import io.github.abrammaged.rustify.RustifyViewModel
 import io.github.abrammaged.rustify.UiState
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MiniPlayerBar(
-    player: PlayerSnapshot,
+    playbackFlow: StateFlow<PlayerSnapshot>,
+    positionFlow: StateFlow<Long>,
     onExpand: () -> Unit,
     onTogglePause: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val player by playbackFlow.collectAsState()
     val track = player.nowPlaying ?: return
-    val progress = if (player.durationMs > 0) {
-        (player.positionMs.toFloat() / player.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val surfaceColor = remember(track.color) {
+        track.color?.let {
+            lerp(Color(it or 0xFF000000.toInt()), Color(0xFF181818), 0.62f)
+        } ?: Color(0xFF282828)
+    }
 
     Surface(
-        color = RustifyColors.SurfaceHigh,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, RustifyColors.GlassBorder),
+        color = surfaceColor,
+        shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .clickable(onClick = onExpand),
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverArt(url = track.artUrl, round = false, modifier = Modifier.size(44.dp))
-                Spacer(Modifier.width(12.dp))
+                CoverArt(url = track.artUrl, round = false, sizeHintDp = 44, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         track.title,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         color = RustifyColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -106,16 +112,16 @@ fun MiniPlayerBar(
                     Text(
                         track.artists,
                         style = MaterialTheme.typography.labelMedium,
-                        color = RustifyColors.TextSecondary,
+                        color = Color(0xCCFFFFFF),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (player.audioLoading) {
                     CircularProgressIndicator(
-                        color = RustifyColors.Accent,
+                        color = RustifyColors.TextPrimary,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(22.dp).padding(end = 4.dp),
+                        modifier = Modifier.size(20.dp).padding(end = 6.dp),
                     )
                 } else {
                     IconButton(onClick = onTogglePause) {
@@ -130,31 +136,42 @@ fun MiniPlayerBar(
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = RustifyColors.TextPrimary)
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = RustifyColors.Accent,
-                trackColor = Color(0x22FFFFFF),
-            )
+            MiniProgressHairline(positionFlow = positionFlow, durationMs = player.durationMs)
         }
     }
+}
+
+@Composable
+private fun MiniProgressHairline(positionFlow: StateFlow<Long>, durationMs: Long) {
+    val pos by positionFlow.collectAsState()
+    val progress = if (durationMs > 0) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .height(2.dp),
+        color = Color.White,
+        trackColor = Color(0x38FFFFFF),
+    )
 }
 
 private enum class PlayerPanel { Cover, Lyrics, Queue }
 
 @Composable
 fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
-    val player = ui.player
+    val player by vm.playback.collectAsState()
     val track = player.nowPlaying ?: return
     var panel by remember { mutableStateOf(PlayerPanel.Cover) }
-    var draggingPos by remember(track.uri) { mutableStateOf<Float?>(null) }
 
-    val tintColor = track.color?.let { Color(it or 0xFF000000.toInt()).copy(alpha = 0.32f) }
-        ?: Color(0xFF1A2538)
-
-    val bg = Brush.verticalGradient(
-        colors = listOf(tintColor, RustifyColors.Background, RustifyColors.Background),
-    )
+    val bg = remember(track.color) {
+        val tintColor = track.color?.let {
+            lerp(Color(it or 0xFF000000.toInt()), Color(0xFF121212), 0.35f)
+        } ?: Color(0xFF282828)
+        Brush.verticalGradient(
+            colors = listOf(tintColor, Color(0xFF121212), Color(0xFF121212)),
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -176,7 +193,7 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                 Text(
                     text = player.contextLabel.ifBlank { "Now Playing" },
                     style = MaterialTheme.typography.labelMedium,
-                    color = RustifyColors.TextSecondary,
+                    color = Color(0xCCFFFFFF),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -203,12 +220,13 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                     CoverArt(
                         url = track.artUrl,
                         round = false,
+                        sizeHintDp = 420,
                         modifier = Modifier
-                            .fillMaxWidth(0.92f)
+                            .fillMaxWidth(0.94f)
                             .aspectRatio(1f),
                     )
                 }
-                PlayerPanel.Lyrics -> LyricsView(ui = ui, vm = vm)
+                PlayerPanel.Lyrics -> LyricsView(ui = ui, positionFlow = vm.positionMs, onSeek = vm::seekMs)
                 PlayerPanel.Queue -> QueueView(player = player, vm = vm)
             }
         }
@@ -245,27 +263,12 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
             }
         }
 
-        val duration = player.durationMs.coerceAtLeast(1L).toFloat()
-        val displayPos = draggingPos ?: player.positionMs.toFloat().coerceIn(0f, duration)
-
-        Slider(
-            value = displayPos,
-            onValueChange = { draggingPos = it },
-            onValueChangeFinished = {
-                draggingPos?.let { vm.seekMs(it.toLong()) }
-                draggingPos = null
-            },
-            valueRange = 0f..duration,
-            colors = SliderDefaults.colors(
-                thumbColor = RustifyColors.TextPrimary,
-                activeTrackColor = RustifyColors.Accent,
-                inactiveTrackColor = Color(0x33FFFFFF),
-            ),
+        SeekBarSection(
+            trackUri = track.uri,
+            durationMs = player.durationMs,
+            positionFlow = vm.positionMs,
+            onSeek = vm::seekMs,
         )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(displayPos.toLong()), style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
-            Text(formatDuration(player.durationMs), style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
-        }
 
         Spacer(Modifier.height(8.dp))
 
@@ -293,12 +296,12 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (player.audioLoading) {
-                    CircularProgressIndicator(color = RustifyColors.Background, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                 } else {
                     Icon(
                         imageVector = if (player.isOn) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (player.isOn) "Pause" else "Play",
-                        tint = RustifyColors.Background,
+                        tint = Color.Black,
                         modifier = Modifier.size(34.dp),
                     )
                 }
@@ -357,15 +360,51 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
 }
 
 @Composable
-private fun LyricsView(ui: UiState, vm: RustifyViewModel) {
+private fun SeekBarSection(
+    trackUri: String,
+    durationMs: Long,
+    positionFlow: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+) {
+    val pos by positionFlow.collectAsState()
+    var draggingPos by remember(trackUri) { mutableStateOf<Float?>(null) }
+    val duration = durationMs.coerceAtLeast(1L).toFloat()
+    val displayPos = draggingPos ?: pos.toFloat().coerceIn(0f, duration)
+
+    Slider(
+        value = displayPos,
+        onValueChange = { draggingPos = it },
+        onValueChangeFinished = {
+            draggingPos?.let { onSeek(it.toLong()) }
+            draggingPos = null
+        },
+        valueRange = 0f..duration,
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color(0x38FFFFFF),
+        ),
+    )
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatDuration(displayPos.toLong()), style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+        Text(formatDuration(durationMs), style = MaterialTheme.typography.labelMedium, color = RustifyColors.TextSecondary)
+    }
+}
+
+@Composable
+private fun LyricsView(
+    ui: UiState,
+    positionFlow: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+) {
     when {
         ui.lyricsLoading -> CircularProgressIndicator(color = RustifyColors.Accent)
         ui.lyricsError != null -> Text(ui.lyricsError, color = RustifyColors.TextSecondary)
         ui.lyrics == null || ui.lyrics.lines.isEmpty() -> Text("No lyrics found for this song.", color = RustifyColors.TextSecondary)
         else -> {
-            val pos = ui.player.positionMs
+            val pos by positionFlow.collectAsState()
             val lines = ui.lyrics.lines
-            val activeIdx = lines.indexOfLast { it.startMs <= pos }
+            val activeIdx = remember(pos, lines) { lines.indexOfLast { it.startMs <= pos } }
             val listState = rememberLazyListState()
             LaunchedEffect(activeIdx) {
                 if (activeIdx >= 0) {
@@ -377,18 +416,18 @@ private fun LyricsView(ui: UiState, vm: RustifyViewModel) {
                 modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                itemsIndexed(lines) { idx, line ->
+                itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}" }) { idx, line ->
                     val active = idx == activeIdx
                     Text(
                         text = line.words.ifBlank { "♪" },
-                        fontSize = if (active) 21.sp else 18.sp,
-                        lineHeight = 28.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) RustifyColors.TextPrimary else RustifyColors.TextSecondary.copy(alpha = 0.72f),
+                        fontSize = if (active) 22.sp else 19.sp,
+                        lineHeight = 29.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (active) Color.White else Color(0x70FFFFFF),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (line.startMs > 0) vm.seekMs(line.startMs)
+                                if (line.startMs > 0) onSeek(line.startMs)
                             },
                     )
                 }
@@ -411,12 +450,12 @@ private fun QueueView(player: PlayerSnapshot, vm: RustifyViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { vm.playUpcoming(idx) }
                     .padding(vertical = 8.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverArt(url = item.track.artUrl, round = false, modifier = Modifier.size(44.dp))
+                CoverArt(url = item.track.artUrl, round = false, sizeHintDp = 48, modifier = Modifier.size(44.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.track.title, color = RustifyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)

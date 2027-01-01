@@ -1,12 +1,4 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#1ED760"
-        android:pathData="M54,28A26,26 0 1,0 54,80A26,26 0 1,0 54,28Z" />
-    <path
-        android:fillColor="#0B0D12"
-        android:pathData="M42,46C49.5,43.5 59.5,44 66.5,47.8C67.5,48.3 67.9,49.6 67.3,50.5C66.8,51.4 65.5,51.8 64.6,51.2C58.4,47.9 49.4,47.5 43.2,49.6C42.2,49.9 41.1,49.4 40.8,48.4C40.5,47.4 41,46.3 42,46ZM44.1,54.4C50.3,52.4 58.3,52.9 64.1,56.1C65,56.6 65.3,57.7 64.8,58.6C64.3,59.4 63.2,59.7 62.3,59.2C57.3,56.4 50.2,56 45.1,57.7C44.2,58 43.2,57.5 42.9,56.6C42.6,55.7 43.1,54.7 44.1,54.4ZM46.3,62.3C51.2,60.9 57.4,61.3 61.9,63.9C62.7,64.3 63,65.3 62.5,66C62.1,66.8 61.1,67 60.4,66.6C56.6,64.4 51.2,64 47.1,65.2C46.3,65.4 45.5,65 45.3,64.2C45,63.4 45.5,62.5 46.3,62.3Z" />
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_app_glass"
+    android:inset="14%" />
