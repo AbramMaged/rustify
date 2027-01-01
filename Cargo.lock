@@ -3369,6 +3369,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustify-mobile"
+version = "0.2.4"
+dependencies = [
+ "jni",
+ "ndk-context",
+ "rustify-core",
+ "rustify-player",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rustify-player"
 version = "0.2.4"
 dependencies = [

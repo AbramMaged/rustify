@@ -1,0 +1,205 @@
+package io.github.abrammaged.rustify
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.TimeZone
+
+/**
+ * Thin JNI gateway to `librustify_mobile.so` (`crates/rustify-mobile`).
+ * All network/engine calls execute on [Dispatchers.IO] so the UI thread stays responsive.
+ */
+object RustifyBridge {
+    private val _playbackChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val playbackChanged: SharedFlow<Unit> = _playbackChanged.asSharedFlow()
+
+    @Volatile
+    private var initialized = false
+
+    init {
+        System.loadLibrary("rustify_mobile")
+    }
+
+    @JvmStatic
+    private external fun nativeInit(context: Context, dataDir: String, timeZone: String): Boolean
+
+    @JvmStatic
+    private external fun nativeInvoke(commandJson: String): String
+
+    @JvmStatic
+    private external fun nativeSnapshot(): String
+
+    /** Called by the Rust `rustify_player::Player` worker thread whenever transport state changes. */
+    @JvmStatic
+    fun onNativePlaybackChanged() {
+        _playbackChanged.tryEmit(Unit)
+    }
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            val dataDir = File(context.filesDir, "rustify").apply { mkdirs() }
+            val tz = TimeZone.getDefault().id
+            nativeInit(context.applicationContext, dataDir.absolutePath, tz)
+            initialized = true
+        }
+    }
+
+    fun snapshotSync(): PlayerSnapshot {
+        val raw = nativeSnapshot()
+        val obj = JSONObject(raw)
+        return if (obj.optBoolean("ok", false)) {
+            PlayerSnapshot.fromJson(obj.getJSONObject("data"))
+        } else {
+            PlayerSnapshot.empty()
+        }
+    }
+
+    suspend fun invoke(op: String, block: JSONObject.() -> Unit = {}): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = JSONObject().apply {
+                    put("op", op)
+                    block()
+                }
+                val raw = nativeInvoke(req.toString())
+                val resp = JSONObject(raw)
+                if (!resp.optBoolean("ok", false)) {
+                    error(resp.optString("error", "Unknown engine error"))
+                }
+                resp.optJSONObject("data") ?: JSONObject()
+            }
+        }
+
+    suspend fun restoreSession(): Result<LoginStatus> =
+        invoke("restore_session").map(LoginStatus::fromJson)
+
+    suspend fun startLogin(): Result<DeviceCode> =
+        invoke("start_login").map(DeviceCode::fromJson)
+
+    suspend fun pollLogin(deviceCode: String): Result<LoginStatus> =
+        invoke("poll_login") { put("device_code", deviceCode) }.map(LoginStatus::fromJson)
+
+    suspend fun logout(): Result<LoginStatus> =
+        invoke("logout").map(LoginStatus::fromJson)
+
+    suspend fun loadProfile(): Result<Profile> =
+        invoke("profile").map(Profile::fromJson)
+
+    suspend fun loadHome(facet: String = ""): Result<HomeData> =
+        invoke("home") { put("facet", facet) }.map(HomeData::fromJson)
+
+    suspend fun search(query: String): Result<SearchData> =
+        invoke("search") { put("query", query) }.map(SearchData::fromJson)
+
+    suspend fun loadLibrary(): Result<List<LibraryItem>> =
+        invoke("library").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { LibraryItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadLikedSongs(): Result<PlaylistPage> =
+        invoke("liked_songs").map(PlaylistPage::fromJson)
+
+    suspend fun loadPlaylist(uri: String): Result<PlaylistPage> =
+        invoke("playlist") { put("uri", uri) }.map(PlaylistPage::fromJson)
+
+    suspend fun loadAlbum(uri: String): Result<AlbumPage> =
+        invoke("album") { put("uri", uri) }.map(AlbumPage::fromJson)
+
+    suspend fun loadArtist(uri: String): Result<ArtistPage> =
+        invoke("artist") { put("uri", uri) }.map(ArtistPage::fromJson)
+
+    suspend fun loadLyrics(trackUri: String): Result<LyricsData> =
+        invoke("lyrics") { put("track_uri", trackUri) }.map(LyricsData::fromJson)
+
+    suspend fun checkSaved(uris: List<String>): Result<Map<String, Boolean>> =
+        invoke("check_saved") {
+            put("uris", JSONArray(uris))
+        }.map { obj ->
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optBoolean(k, false))
+                }
+            }
+        }
+
+    suspend fun setLiked(trackUri: String, liked: Boolean): Result<Boolean> =
+        invoke("set_liked") {
+            put("track_uri", trackUri)
+            put("liked", liked)
+        }.map { it.optBoolean("liked", liked) }
+
+    suspend fun playContext(label: String, uri: String, start: Int = 0, tracks: List<Track> = emptyList()): Result<PlayerSnapshot> =
+        invoke("play_context") {
+            put("label", label)
+            put("uri", uri)
+            put("start", start)
+            if (tracks.isNotEmpty()) {
+                put("tracks", JSONArray(tracks.map { it.toJson() }))
+            }
+        }.map(PlayerSnapshot::fromJson)
+
+    suspend fun playTrack(track: Track): Result<PlayerSnapshot> =
+        invoke("play_track") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun togglePause(): Result<PlayerSnapshot> =
+        invoke("toggle_pause").map(PlayerSnapshot::fromJson)
+
+    suspend fun setPaused(paused: Boolean): Result<PlayerSnapshot> =
+        invoke("set_paused") { put("paused", paused) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun next(): Result<PlayerSnapshot> =
+        invoke("next").map(PlayerSnapshot::fromJson)
+
+    suspend fun previous(): Result<PlayerSnapshot> =
+        invoke("previous").map(PlayerSnapshot::fromJson)
+
+    suspend fun seekMs(positionMs: Long): Result<PlayerSnapshot> =
+        invoke("seek_ms") { put("position_ms", positionMs) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun setVolume(volume: Float): Result<PlayerSnapshot> =
+        invoke("set_volume") { put("volume", volume.toDouble()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun toggleShuffle(): Result<PlayerSnapshot> =
+        invoke("toggle_shuffle").map(PlayerSnapshot::fromJson)
+
+    suspend fun cycleRepeat(): Result<PlayerSnapshot> =
+        invoke("cycle_repeat").map(PlayerSnapshot::fromJson)
+
+    suspend fun addToQueue(track: Track): Result<PlayerSnapshot> =
+        invoke("add_to_queue") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun playNext(track: Track): Result<PlayerSnapshot> =
+        invoke("play_next") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun playUpcoming(index: Int): Result<PlayerSnapshot> =
+        invoke("play_upcoming") { put("index", index) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun removeUpcoming(index: Int): Result<PlayerSnapshot> =
+        invoke("remove_upcoming") { put("index", index) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun stop(): Result<PlayerSnapshot> =
+        invoke("stop").map(PlayerSnapshot::fromJson)
+
+    suspend fun loadAudioSettings(): Result<AudioSettings> =
+        invoke("audio_settings").map(AudioSettings::fromJson)
+
+    suspend fun setAudioQuality(quality: String): Result<String> =
+        invoke("set_audio_quality") { put("quality", quality) }.map { it.optString("quality", quality) }
+
+    suspend fun setEqualizer(enabled: Boolean, gains: List<Float>): Result<Unit> =
+        invoke("set_equalizer") {
+            put("enabled", enabled)
+            put("gains", JSONArray(gains.map { it.toDouble() }))
+        }.map { }
+}
