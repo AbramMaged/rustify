@@ -918,7 +918,7 @@ data class PlaybackExtras(
     val vinyl: Boolean = true,
     val podcastPace: Float = 1f,
     val mixEnabled: Boolean = false,
-    val mixPreset: String = "Blend",
+    val mixPreset: String = "Auto",
     val mixBars: Int = 4,
     val mixFx: String = "none",
     val mixLoop: String = "none",

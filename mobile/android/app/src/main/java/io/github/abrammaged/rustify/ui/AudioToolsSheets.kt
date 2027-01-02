@@ -517,8 +517,9 @@ fun MixSheet(
     val theme = LocalRustifyTheme.current
     val extras = ui.playbackExtras
     val presets = remember {
-        listOf("Blend", "Fade", "Rise", "Wave", "Melt", "Slam", "Dissolve", "Surge", "Afterglow", "No Transition")
+        listOf("Auto", "Blend", "Fade", "Rise", "Wave", "Melt", "Slam", "Dissolve", "Surge", "Afterglow", "No Transition")
     }
+    val isAuto = extras.mixPreset.equals("Auto", ignoreCase = true)
     val barsOptions = remember { listOf(2, 4, 8, 16) }
     val fxOptions = remember {
         listOf("none" to "None", "reverb_center" to "Reverb center", "reverb_cut" to "Reverb cut")
@@ -548,7 +549,8 @@ fun MixSheet(
                 Column(Modifier.weight(1f)) {
                     Text("Mix & Transitions", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
                     Text(
-                        "Beatmatched DJ transitions with EQ crossover and BPM alignment.",
+                        if (isAuto) "Auto picks beatmatched bar length & EQ bass swap for each song pair."
+                        else "Beatmatched DJ transitions with EQ crossover and BPM alignment.",
                         style = MaterialTheme.typography.labelMedium,
                         color = theme.textSecondary,
                     )
@@ -567,49 +569,51 @@ fun MixSheet(
                     items(presets) { p ->
                         SpotifyPill(
                             label = p,
-                            selected = extras.mixPreset == p,
+                            selected = extras.mixPreset.equals(p, ignoreCase = true),
                             onClick = { vm.setMix(enabled = true, preset = p) },
                         )
                     }
                 }
             }
 
-            ThemeCard {
-                Text("Overlap length", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    barsOptions.forEach { b ->
-                        SpotifyPill(
-                            label = "$b bars",
-                            selected = extras.mixBars == b,
-                            onClick = { vm.setMix(enabled = true, bars = b) },
-                        )
+            if (!isAuto && !extras.mixPreset.equals("No Transition", ignoreCase = true)) {
+                ThemeCard {
+                    Text("Overlap length", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        barsOptions.forEach { b ->
+                            SpotifyPill(
+                                label = "$b bars",
+                                selected = extras.mixBars == b,
+                                onClick = { vm.setMix(enabled = true, bars = b) },
+                            )
+                        }
                     }
                 }
-            }
 
-            ThemeCard {
-                Text("Transition FX", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(fxOptions) { (key, label) ->
-                        SpotifyPill(
-                            label = label,
-                            selected = extras.mixFx == key,
-                            onClick = { vm.setMix(enabled = true, fx = key) },
-                        )
+                ThemeCard {
+                    Text("Transition FX", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(fxOptions) { (key, label) ->
+                            SpotifyPill(
+                                label = label,
+                                selected = extras.mixFx == key,
+                                onClick = { vm.setMix(enabled = true, fx = key) },
+                            )
+                        }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("Exit loop", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(loopOptions) { (key, label) ->
-                        SpotifyPill(
-                            label = label,
-                            selected = extras.mixLoop == key,
-                            onClick = { vm.setMix(enabled = true, loopStyle = key) },
-                        )
+                    Spacer(Modifier.height(12.dp))
+                    Text("Exit loop", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(loopOptions) { (key, label) ->
+                            SpotifyPill(
+                                label = label,
+                                selected = extras.mixLoop == key,
+                                onClick = { vm.setMix(enabled = true, loopStyle = key) },
+                            )
+                        }
                     }
                 }
             }

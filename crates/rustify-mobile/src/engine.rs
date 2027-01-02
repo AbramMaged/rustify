@@ -58,7 +58,7 @@ fn default_preset() -> String {
 }
 
 fn default_mix_preset() -> String {
-    "Blend".into()
+    "Auto".into()
 }
 
 fn default_mix_bars() -> u8 {
@@ -1764,7 +1764,8 @@ impl MobileEngine {
                         blends: HashMap::new(),
                     });
                 } else {
-                    let chosen = build_mix_transition(&preset, bars, &fx, &loop_style);
+                    let is_auto = preset.trim().eq_ignore_ascii_case("auto");
+                    let chosen = (!is_auto).then(|| build_mix_transition(&preset, bars, &fx, &loop_style));
                     let mut pairs: Vec<(Track, Track)> = Vec::new();
                     if let Some(cur) = snap.now_playing.clone() {
                         if let Some(next) = snap.upcoming.first() {
@@ -1817,7 +1818,7 @@ impl MobileEngine {
                                 bpm: tempos.get(&b.uri).map_or(0.0, |t| t.bpm),
                                 grid: grids.get(&b.uri),
                             };
-                            if let Some(blend) = mix::plan(&sa, &sb, Some(&chosen)) {
+                            if let Some(blend) = mix::plan(&sa, &sb, chosen.as_ref()) {
                                 out.insert((a.uri.clone(), b.uri.clone()), blend);
                             }
                         }

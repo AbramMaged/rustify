@@ -672,6 +672,10 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             RustifyBridge.exportTrack(track, dir.absolutePath)
                 .onSuccess { (fileName, fullPath) ->
                     val savedPublic = publishToPublicMusicStore(fileName, fullPath, track)
+                    if (savedPublic) {
+                        // Avoid keeping a duplicate copy inside app-private storage once published to Music/Rustify.
+                        runCatching { File(fullPath).delete() }
+                    }
                     showToast(
                         if (savedPublic) "Saved $fileName to Music/Rustify"
                         else "Saved $fileName"
@@ -1345,7 +1349,8 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             RustifyBridge.setMix(targetUri, enabled, preset, bars, fx, loopStyle)
                 .onSuccess { updated ->
                     _ui.update { it.copy(playbackExtras = updated) }
-                    showToast(if (enabled) "Mix enabled ($preset · ${bars} bars)" else "Mix turned off")
+                    val detail = if (preset.equals("Auto", ignoreCase = true)) "Auto" else "$preset · $bars bars"
+                    showToast(if (enabled) "Mix enabled ($detail)" else "Mix turned off")
                 }
                 .onFailure { showToast(it.message ?: "Could not update Mix") }
         }
