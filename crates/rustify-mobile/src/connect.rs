@@ -193,13 +193,29 @@ struct Resolver {
     viewer: Option<String>,
 }
 
+pub(crate) fn is_valid_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 pub struct ConnectHandle {
     enabled: watch::Sender<bool>,
     private: Arc<AtomicBool>,
+    skip_delete: Arc<AtomicBool>,
     outgoing: mpsc::UnboundedSender<OutgoingReq>,
     state: watch::Receiver<ConnectStateDto>,
+    state_tx: watch::Sender<ConnectStateDto>,
     remote: Arc<RwLock<Option<RemotePlaybackView>>>,
     device_id: String,
+}
+
+impl Drop for ConnectHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl ConnectHandle {
@@ -218,6 +234,7 @@ impl ConnectHandle {
         let device_id = user_data::stable_device_id();
         let (en_tx, en_rx) = watch::channel(enabled);
         let private = Arc::new(AtomicBool::new(private_session));
+        let skip_delete = Arc::new(AtomicBool::new(false));
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let init_state = ConnectStateDto {
             enabled,
@@ -250,7 +267,9 @@ impl ConnectHandle {
         };
         let loop_id = device_id.clone();
         let loop_priv = private.clone();
+        let loop_skip_delete = skip_delete.clone();
         let loop_remote = remote.clone();
+        let loop_st_tx = st_tx.clone();
         rt.spawn(async move {
             run_connect_loop(
                 session,
@@ -259,8 +278,9 @@ impl ConnectHandle {
                 loop_id,
                 en_rx,
                 loop_priv,
+                loop_skip_delete,
                 out_rx,
-                st_tx,
+                loop_st_tx,
                 loop_remote,
                 on_change,
             )
@@ -270,8 +290,10 @@ impl ConnectHandle {
         Self {
             enabled: en_tx,
             private,
+            skip_delete,
             outgoing: out_tx,
             state: st_rx,
+            state_tx: st_tx,
             remote,
             device_id,
         }
@@ -321,8 +343,8 @@ impl ConnectHandle {
         if !*self.enabled.borrow() {
             return Err("Spotify Connect is turned off".into());
         }
-        if target.is_empty() {
-            return Err("No active remote device".into());
+        if !is_valid_device_id(target) {
+            return Err("Invalid remote device".into());
         }
         self.outgoing
             .send(OutgoingReq::Command {
@@ -333,6 +355,10 @@ impl ConnectHandle {
     }
 
     pub fn set_paused(&self, target: &str, paused: bool) -> Result<(), String> {
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": if paused { "pause" } else { "resume" }}),
+        )?;
         if let Ok(mut g) = self.remote.write() {
             if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
                 let now = timestamp_ms();
@@ -342,23 +368,21 @@ impl ConnectHandle {
                 r.is_playing = true;
             }
         }
-        self.send_remote_cmd(
-            target,
-            json!({"endpoint": if paused { "pause" } else { "resume" }}),
-        )
+        Ok(())
     }
 
     pub fn seek(&self, target: &str, ms: u64) -> Result<(), String> {
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "seek_to", "value": ms, "position": ms}),
+        )?;
         if let Ok(mut g) = self.remote.write() {
             if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
                 r.position_ms = ms as i64;
                 r.timestamp_ms = timestamp_ms() as i64;
             }
         }
-        self.send_remote_cmd(
-            target,
-            json!({"endpoint": "seek_to", "value": ms, "position": ms}),
-        )
+        Ok(())
     }
 
     pub fn skip(&self, target: &str, step: i8) -> Result<(), String> {
@@ -369,24 +393,19 @@ impl ConnectHandle {
     }
 
     pub fn set_shuffle(&self, target: &str, on: bool) -> Result<(), String> {
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "set_shuffling_context", "value": on}),
+        )?;
         if let Ok(mut g) = self.remote.write() {
             if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
                 r.shuffle = on;
             }
         }
-        self.send_remote_cmd(
-            target,
-            json!({"endpoint": "set_shuffling_context", "value": on}),
-        )
+        Ok(())
     }
 
     pub fn set_repeat(&self, target: &str, track: bool, context: bool) -> Result<(), String> {
-        if let Ok(mut g) = self.remote.write() {
-            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
-                r.repeat_track = track;
-                r.repeat_context = context;
-            }
-        }
         self.send_remote_cmd(
             target,
             json!({"endpoint": "set_repeating_track", "value": track}),
@@ -394,7 +413,14 @@ impl ConnectHandle {
         self.send_remote_cmd(
             target,
             json!({"endpoint": "set_repeating_context", "value": context}),
-        )
+        )?;
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.repeat_track = track;
+                r.repeat_context = context;
+            }
+        }
+        Ok(())
     }
 
     pub fn queue(&self, target: &str, uri: &str, next: bool) -> Result<(), String> {
@@ -411,27 +437,36 @@ impl ConnectHandle {
         if !*self.enabled.borrow() {
             return Err("Spotify Connect is turned off".into());
         }
-        if target.is_empty() {
-            return Err("No active remote device".into());
+        if !is_valid_device_id(target) {
+            return Err("Invalid remote device".into());
         }
         let clamped = volume.clamp(0.0, 1.0);
-        if let Ok(mut g) = self.remote.write() {
-            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
-                r.volume = clamped;
-            }
-        }
         let raw = (clamped * 65535.0).round() as u32;
         self.outgoing
             .send(OutgoingReq::Volume {
                 target: target.into(),
                 raw,
             })
-            .map_err(|_| "Connect service unavailable".to_string())
+            .map_err(|_| "Connect service unavailable".to_string())?;
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.volume = clamped;
+            }
+        }
+        self.state_tx.send_modify(|s| {
+            if let Some(d) = s.devices.iter_mut().find(|d| d.id == target) {
+                d.volume = clamped;
+            }
+        });
+        Ok(())
     }
 
     pub fn transfer_to(&self, device_id: String, local_paused: bool) -> Result<(), String> {
         if !*self.enabled.borrow() {
             return Err("Spotify Connect is turned off".into());
+        }
+        if !is_valid_device_id(&device_id) {
+            return Err("Invalid target device".into());
         }
         let st = self.state.borrow();
         let from = if st.active_device_id.is_empty() {
@@ -439,6 +474,9 @@ impl ConnectHandle {
         } else {
             st.active_device_id.clone()
         };
+        if !is_valid_device_id(&from) {
+            return Err("Invalid source device".into());
+        }
         if from == device_id {
             return Ok(());
         }
@@ -462,6 +500,13 @@ impl ConnectHandle {
     }
 
     pub fn stop(&self) {
+        let _ = self.enabled.send(false);
+    }
+
+    /// Stops Connect without sending `DELETE devices/{id}` over the old client (used on proxy rebuild
+    /// so the retiring socket never hits the old proxy or unregisters the replacement Connect session).
+    pub fn stop_without_delete(&self) {
+        self.skip_delete.store(true, Ordering::Relaxed);
         let _ = self.enabled.send(false);
     }
 }
@@ -1129,6 +1174,7 @@ async fn open_dealer(session: &AuthSession, id: &str) -> ConnectResult<(Socket, 
     url.query_pairs_mut().append_pair("access_token", &token);
     let upgrade_http = rustify_core::proxy::client_builder()
         .http1_only()
+        .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "HTTP unavailable")?;
@@ -1188,10 +1234,13 @@ async fn recv_json(socket: &mut Socket) -> ConnectResult<Value> {
 }
 
 async fn send_json(socket: &mut Socket, val: Value) -> ConnectResult<()> {
-    socket
-        .send(Frame::Text(val.to_string().into()))
-        .await
-        .map_err(|_| "Disconnected")
+    timeout(
+        Duration::from_secs(5),
+        socket.send(Frame::Text(val.to_string().into())),
+    )
+    .await
+    .map_err(|_| "Send timeout")?
+    .map_err(|_| "Disconnected")
 }
 
 async fn wait_enabled_state(rx: &mut watch::Receiver<bool>, want: bool) -> bool {
@@ -1206,6 +1255,7 @@ async fn run_connect_loop(
     device_id: String,
     mut enabled: watch::Receiver<bool>,
     private: Arc<AtomicBool>,
+    skip_delete: Arc<AtomicBool>,
     mut outgoing: mpsc::UnboundedReceiver<OutgoingReq>,
     view: watch::Sender<ConnectStateDto>,
     remote: Arc<RwLock<Option<RemotePlaybackView>>>,
@@ -1215,6 +1265,9 @@ async fn run_connect_loop(
     let mut backoff = Duration::from_secs(2);
 
     loop {
+        if enabled.has_changed().is_err() {
+            return;
+        }
         if !*enabled.borrow() {
             if let Ok(mut g) = remote.write() {
                 *g = None;
@@ -1240,8 +1293,16 @@ async fn run_connect_loop(
         });
 
         let open_res = tokio::select! {
-            _ = wait_enabled_state(&mut enabled, false) => continue,
-            r = open_dealer(&session, &device_id) => r,
+            ok = wait_enabled_state(&mut enabled, false) => {
+                if !ok { return; }
+                continue;
+            }
+            r = timeout(Duration::from_secs(15), open_dealer(&session, &device_id)) => {
+                match r {
+                    Ok(inner) => inner,
+                    Err(_) => Err("Connect timeout"),
+                }
+            }
         };
         let (mut socket, client) = match open_res {
             Ok(pair) => {
@@ -1254,7 +1315,10 @@ async fn run_connect_loop(
                     s.status = err.into();
                 });
                 tokio::select! {
-                    _ = wait_enabled_state(&mut enabled, false) => continue,
+                    ok = wait_enabled_state(&mut enabled, false) => {
+                        if !ok { return; }
+                        continue;
+                    }
                     _ = tokio::time::sleep(backoff) => {
                         backoff = (backoff * 2).min(Duration::from_secs(30));
                         continue;
@@ -1279,17 +1343,25 @@ async fn run_connect_loop(
         .await;
 
         if !*enabled.borrow() {
-            client.delete_device().await;
-            let _ = socket.close(None).await;
+            if !skip_delete.load(Ordering::Relaxed) {
+                let _ = timeout(Duration::from_secs(3), client.delete_device()).await;
+            }
+            let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+            if enabled.has_changed().is_err() {
+                return;
+            }
             continue;
         }
-        let _ = socket.close(None).await;
+        let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
         view.send_modify(|s| {
             s.connected = false;
             s.status = "Reconnecting…".into();
         });
         tokio::select! {
-            _ = wait_enabled_state(&mut enabled, false) => continue,
+            ok = wait_enabled_state(&mut enabled, false) => {
+                if !ok { return; }
+                continue;
+            }
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
@@ -1472,6 +1544,7 @@ async fn listen_session(
     let mut last_refresh = Instant::now();
     let mut ping_sent: Option<Instant> = None;
     let mut last_key = String::new();
+    let (cluster_tx, mut cluster_rx) = mpsc::unbounded_channel::<Cluster>();
 
     loop {
         let v = tokio::select! {
@@ -1484,38 +1557,35 @@ async fn listen_session(
                 ping_sent = Some(Instant::now());
                 continue;
             }
-            Some(req) = outgoing.recv() => {
-                match req {
-                    OutgoingReq::Refresh => {
-                        if let Ok(c) = client.get_cluster().await {
-                            remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
-                        }
-                    }
-                    OutgoingReq::Command { target, command } => {
-                        if client.send_command(&target, &command).await.is_ok() {
-                            if let Ok(c) = client.get_cluster().await {
-                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
-                            }
-                        }
-                    }
-                    OutgoingReq::Volume { target, raw } => {
-                        if client.set_volume(&target, raw).await.is_ok() {
-                            if let Ok(c) = client.get_cluster().await {
-                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
-                            }
-                        }
-                    }
-                    OutgoingReq::Transfer { from_device_id, to_device_id, paused } => {
-                        if client.transfer(&from_device_id, &to_device_id, paused).await.is_ok() {
-                            if let Ok(c) = client.get_cluster().await {
-                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
-                                if publisher.observe(&c) {
-                                    player.send(PlayerCommand::SetPaused(true));
-                                }
-                            }
-                        }
-                    }
+            Some(c) = cluster_rx.recv() => {
+                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
+                if publisher.observe(&c) {
+                    player.send(PlayerCommand::SetPaused(true));
                 }
+                continue;
+            }
+            Some(req) = outgoing.recv() => {
+                let c_client = client.clone();
+                let c_tx = cluster_tx.clone();
+                tokio::spawn(async move {
+                    let ok = match req {
+                        OutgoingReq::Refresh => true,
+                        OutgoingReq::Command { target, command } => {
+                            c_client.send_command(&target, &command).await.is_ok()
+                        }
+                        OutgoingReq::Volume { target, raw } => {
+                            c_client.set_volume(&target, raw).await.is_ok()
+                        }
+                        OutgoingReq::Transfer { from_device_id, to_device_id, paused } => {
+                            c_client.transfer(&from_device_id, &to_device_id, paused).await.is_ok()
+                        }
+                    };
+                    if ok {
+                        if let Ok(c) = c_client.get_cluster().await {
+                            let _ = c_tx.send(c);
+                        }
+                    }
+                });
                 continue;
             }
             _ = tick.tick() => {
@@ -2024,12 +2094,12 @@ impl EventSender {
         }
     }
 
-    fn spawn_report(&self, report: PlayReport, private: bool) {
+    fn spawn_report(&self, report: PlayReport, private: bool, cancel: watch::Receiver<bool>) {
         let this = self.clone();
-        tokio::spawn(async move { this.send(report, private).await });
+        tokio::spawn(async move { this.send(report, private, cancel).await });
     }
 
-    async fn send(&self, report: PlayReport, private: bool) {
+    async fn send(&self, report: PlayReport, private: bool, cancel: watch::Receiver<bool>) {
         let Some(username) = self.session.username().filter(|u| !u.is_empty()) else {
             return;
         };
@@ -2079,7 +2149,7 @@ impl EventSender {
         );
         put_bytes(&mut body, 1, &stream);
 
-        let history_fut = self.send_history(token.clone(), body);
+        let history_fut = self.send_history(token.clone(), body, cancel);
         let resume_fut = self
             .http
             .post(RESUME_URL)
@@ -2102,9 +2172,12 @@ impl EventSender {
         }
     }
 
-    async fn send_history(&self, mut token: String, body: Vec<u8>) {
+    async fn send_history(&self, mut token: String, body: Vec<u8>, mut cancel: watch::Receiver<bool>) {
         let mut waits = RETRY_WAIT.into_iter();
         loop {
+            if !*cancel.borrow() {
+                return;
+            }
             let res = self
                 .http
                 .post(EVENTS_URL)
@@ -2124,7 +2197,10 @@ impl EventSender {
             if res.is_ok_and(|r| r.status().as_u16() == 401) {
                 let _ = self.session.refresh_after_unauthorized(&token).await;
             }
-            tokio::time::sleep(wait).await;
+            tokio::select! {
+                _ = wait_enabled_state(&mut cancel, false) => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
             if let Ok(fresh) = self.session.token().await {
                 token = fresh;
             }
@@ -2156,14 +2232,14 @@ async fn run_event_sender(
             };
             if let Some(report) = tracker.observe(&player.snapshot(), Instant::now(), timestamp_ms()) {
                 if let Some(s) = &sender {
-                    s.spawn_report(report, private.load(Ordering::Relaxed));
+                    s.spawn_report(report, private.load(Ordering::Relaxed), on.clone());
                 }
             }
             if stop {
                 if let (Some(report), Some(s)) = (tracker.finish(), &sender) {
                     let _ = timeout(
                         Duration::from_secs(3),
-                        s.send(report, private.load(Ordering::Relaxed)),
+                        s.send(report, private.load(Ordering::Relaxed), on.clone()),
                     )
                     .await;
                 }

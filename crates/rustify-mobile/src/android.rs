@@ -33,7 +33,7 @@ pub extern "system" fn Java_io_github_abrammaged_rustify_RustifyBridge_nativeIni
         let tz = time_zone.try_to_string(env).ok();
         let dev_name = device_name.try_to_string(env).ok();
 
-        if APP_CONTEXT.get().is_none() {
+        if !context.is_null() && APP_CONTEXT.get().is_none() {
             let vm = env.get_java_vm()?;
             let global_ctx = env.new_global_ref(&context)?;
             if APP_CONTEXT.set(global_ctx).is_ok() {
@@ -59,12 +59,17 @@ pub extern "system" fn Java_io_github_abrammaged_rustify_RustifyBridge_nativeIni
         MobileEngine::global().set_on_playback_change(Arc::new(|| {
             if let Some((vm, class)) = BRIDGE_CLASS.get() {
                 let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                    let _ = env.call_static_method(
-                        class,
-                        jni_str!("onNativePlaybackChanged"),
-                        jni_sig!("()V"),
-                        &[],
-                    );
+                    if env
+                        .call_static_method(
+                            class,
+                            jni_str!("onNativePlaybackChanged"),
+                            jni_sig!("()V"),
+                            &[],
+                        )
+                        .is_err()
+                    {
+                        env.exception_clear();
+                    }
                     Ok(())
                 });
             }

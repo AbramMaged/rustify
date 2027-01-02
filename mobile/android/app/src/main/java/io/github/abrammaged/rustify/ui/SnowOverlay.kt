@@ -53,8 +53,8 @@ fun SnowOverlay(modifier: Modifier = Modifier) {
             }
         }
     }
-    val t = frameSec / 1000f
     Canvas(modifier = modifier.fillMaxSize()) {
+        val t = frameSec / 1000f
         val w = size.width
         val h = size.height
         for (f in flakes) {

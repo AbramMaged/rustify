@@ -87,7 +87,7 @@ Write-Host "== Running Gradle $gradleTask..."
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $apkPath = if ($ReleaseApk) {
-    Join-Path $androidDir 'app\build\outputs\apk\release\app-release-unsigned.apk'
+    Join-Path $androidDir 'app\build\outputs\apk\release\app-release.apk'
 } else {
     Join-Path $androidDir 'app\build\outputs\apk\debug\app-debug.apk'
 }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
@@ -50,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.abrammaged.rustify.ActiveSheet
@@ -92,6 +94,7 @@ fun SettingsScreen(
         listOf("auto" to "Auto", "off" to "Off", "http" to "HTTP", "socks4" to "SOCKS4", "socks5" to "SOCKS5")
     }
 
+    var proxyMode by remember(ui.proxyConfig.mode) { mutableStateOf(ui.proxyConfig.mode) }
     var proxyHost by remember(ui.proxyConfig.host) { mutableStateOf(ui.proxyConfig.host) }
     var proxyPort by remember(ui.proxyConfig.port) { mutableStateOf(if (ui.proxyConfig.port > 0) ui.proxyConfig.port.toString() else "") }
     var proxyUser by remember(ui.proxyConfig.username) { mutableStateOf(ui.proxyConfig.username) }
@@ -255,7 +258,7 @@ fun SettingsScreen(
             ThemeCard {
                 Text("Download quality", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
                 Text(
-                    "${ui.storageInfo.downloadedCount} offline collections saved on this phone",
+                    "${ui.storageInfo.downloadedUris.size} offline collections (${ui.storageInfo.downloadedCount} tracks) saved on this phone",
                     style = MaterialTheme.typography.labelMedium,
                     color = theme.textSecondary,
                 )
@@ -274,10 +277,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOpen,
                     title = "Local music & exported songs",
                     subtitle = "${ui.localTracks.size} local files · Open & scan device audio",
-                    onClick = {
-                        vm.pushDetail(DetailRoute.LocalFiles)
-                        if (ui.localTracks.isEmpty()) onScanLocal()
-                    },
+                    onClick = { vm.pushDetail(DetailRoute.LocalFiles) },
                 )
                 Text(
                     "Exports to Music/Rustify (survives uninstall on Android 10+)",
@@ -444,26 +444,19 @@ fun SettingsScreen(
                     items(proxyModes, key = { it.first }) { (mode, label) ->
                         SpotifyPill(
                             label = label,
-                            selected = ui.proxyConfig.mode == mode,
+                            selected = proxyMode == mode,
                             onClick = {
+                                proxyMode = mode
                                 if (mode == "auto" || mode == "off") {
                                     vm.setProxy(ui.proxyConfig.copy(mode = mode))
-                                } else {
-                                    vm.setProxy(
-                                        ProxyConfig(
-                                            mode = mode,
-                                            host = proxyHost,
-                                            port = proxyPort.toIntOrNull() ?: 0,
-                                            username = proxyUser,
-                                            password = proxyPass,
-                                        )
-                                    )
                                 }
                             },
                         )
                     }
                 }
-                if (ui.proxyConfig.mode != "auto" && ui.proxyConfig.mode != "off") {
+                if (proxyMode != "auto" && proxyMode != "off") {
+                    val parsedPort = proxyPort.toIntOrNull()
+                    val proxyValid = proxyHost.trim().isNotEmpty() && parsedPort != null && parsedPort in 1..65535
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -481,9 +474,10 @@ fun SettingsScreen(
                         )
                         OutlinedTextField(
                             value = proxyPort,
-                            onValueChange = { proxyPort = it.filter(Char::isDigit) },
+                            onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
                             label = { Text("Port") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = theme.accent,
                                 unfocusedBorderColor = theme.surfaceBorder,
@@ -513,6 +507,11 @@ fun SettingsScreen(
                             onValueChange = { proxyPass = it },
                             label = { Text("Password") },
                             singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                            ),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = theme.accent,
                                 unfocusedBorderColor = theme.surfaceBorder,
@@ -524,12 +523,14 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(
+                        enabled = proxyValid,
                         onClick = {
+                            val portNum = parsedPort ?: return@Button
                             vm.setProxy(
                                 ProxyConfig(
-                                    mode = ui.proxyConfig.mode,
+                                    mode = proxyMode,
                                     host = proxyHost.trim(),
-                                    port = proxyPort.toIntOrNull() ?: 0,
+                                    port = portNum,
                                     username = proxyUser.trim(),
                                     password = proxyPass,
                                 )

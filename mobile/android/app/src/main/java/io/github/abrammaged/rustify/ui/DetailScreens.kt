@@ -234,7 +234,7 @@ fun DetailScreen(
                                     onClick = { vm.toggleSaveCollection(show.uri) },
                                 )
                                 SpotifyPill(
-                                    label = "${"%.2f".format(ui.playbackExtras.podcastPace).trimEnd('0').trimEnd('.')}× speed",
+                                    label = "${formatSpeedLabel(ui.playbackExtras.podcastPace)}× speed",
                                     selected = false,
                                     icon = Icons.Rounded.Speed,
                                     onClick = { vm.openSheet(ActiveSheet.TransposeTempo) },
@@ -669,7 +669,10 @@ private fun TrackCollectionDetail(
                                         .pressScale(0.92f)
                                         .clip(CircleShape)
                                         .background(theme.playBg)
-                                        .clickable { vm.playContext(title, uri, 0) },
+                                        .clickable {
+                                            if (sortMode == "default") vm.playContext(title, uri, 0)
+                                            else vm.playContext(title, uri, 0, displayTracks)
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = theme.playColor, modifier = Modifier.size(32.dp))

@@ -152,7 +152,22 @@ data class HomeSection(
     val uri: String,
     val recent: Boolean,
     val cards: List<Card>,
-)
+) {
+    companion object {
+        fun listFromJson(arr: JSONArray?): List<HomeSection> =
+            if (arr == null) emptyList()
+            else (0 until arr.length()).map {
+                val s = arr.getJSONObject(it)
+                HomeSection(
+                    title = s.optString("title"),
+                    subtitle = s.optString("subtitle"),
+                    uri = s.optString("uri"),
+                    recent = s.optBoolean("recent"),
+                    cards = Card.listFromJson(s.optJSONArray("cards")),
+                )
+            }
+    }
+}
 
 @Immutable
 data class HomeData(
@@ -167,21 +182,10 @@ data class HomeData(
                 val c = chipsArr.getJSONObject(it)
                 HomeChip(c.optString("id"), c.optString("label"))
             }
-            val secArr = o.optJSONArray("sections") ?: JSONArray()
-            val sections = (0 until secArr.length()).map {
-                val s = secArr.getJSONObject(it)
-                HomeSection(
-                    title = s.optString("title"),
-                    subtitle = s.optString("subtitle"),
-                    uri = s.optString("uri"),
-                    recent = s.optBoolean("recent"),
-                    cards = Card.listFromJson(s.optJSONArray("cards")),
-                )
-            }
             return HomeData(
                 greeting = o.optString("greeting"),
                 chips = chips,
-                sections = sections,
+                sections = HomeSection.listFromJson(o.optJSONArray("sections")),
             )
         }
     }
@@ -596,23 +600,24 @@ data class SavedEqPreset(
     val effect: String = "none",
 ) {
     companion object {
-        fun fromJson(o: JSONObject): SavedEqPreset {
-            val arr = o.optJSONArray("gains") ?: JSONArray()
-            val raw = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
-            val gains = when (raw.size) {
-                12 -> raw
-                6 -> EqConstants.expandBasicTo12(raw)
-                else -> List(12) { raw.getOrElse(it) { 0f } }
-            }
-            return SavedEqPreset(
-                name = o.optString("name", "Custom"),
-                pro = o.optBoolean("pro", false),
-                gains = gains,
-                autoPreamp = o.optBoolean("auto_preamp", true),
-                preampDb = o.optDouble("preamp_db", 0.0).toFloat(),
-                effect = o.optString("effect", "none"),
-            )
-        }
+        fun fromJson(o: JSONObject): SavedEqPreset = SavedEqPreset(
+            name = o.optString("name", "Custom"),
+            pro = o.optBoolean("pro", false),
+            gains = normalizeEqGainsArray(o.optJSONArray("gains")),
+            autoPreamp = o.optBoolean("auto_preamp", true),
+            preampDb = o.optDouble("preamp_db", 0.0).toFloat(),
+            effect = o.optString("effect", "none"),
+        )
+    }
+}
+
+private fun normalizeEqGainsArray(arr: JSONArray?): List<Float> {
+    if (arr == null) return List(12) { 0f }
+    val raw = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
+    return when (raw.size) {
+        12 -> raw
+        6 -> EqConstants.expandBasicTo12(raw)
+        else -> List(12) { raw.getOrElse(it) { 0f } }
     }
 }
 
@@ -632,13 +637,6 @@ data class AudioSettings(
 ) {
     companion object {
         fun fromJson(o: JSONObject): AudioSettings {
-            val arr = o.optJSONArray("eq_gains") ?: JSONArray()
-            val raw = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
-            val gains = when (raw.size) {
-                12 -> raw
-                6 -> EqConstants.expandBasicTo12(raw)
-                else -> List(12) { raw.getOrElse(it) { 0f } }
-            }
             val savedArr = o.optJSONArray("saved_presets") ?: JSONArray()
             val saved = (0 until savedArr.length()).map { SavedEqPreset.fromJson(savedArr.getJSONObject(it)) }
             return AudioSettings(
@@ -647,7 +645,7 @@ data class AudioSettings(
                 volumeLevel = o.optString("volume_level", "normal"),
                 eqEnabled = o.optBoolean("eq_enabled", false),
                 eqPro = o.optBoolean("eq_pro", false),
-                eqGains = gains,
+                eqGains = normalizeEqGainsArray(o.optJSONArray("eq_gains")),
                 eqAutoPreamp = o.optBoolean("eq_auto_preamp", true),
                 eqPreampDb = o.optDouble("eq_preamp_db", 0.0).toFloat(),
                 eqEffect = o.optString("eq_effect", "none"),
@@ -666,7 +664,6 @@ data class ColorThemeData(
     val description: String,
     val bgTop: Long,
     val bgBottom: Long,
-    val bgGlow: Long,
     val accent: Long,
     val text: Long,
     val muted: Long,
@@ -677,10 +674,7 @@ data class ColorThemeData(
     val playBg: Long,
     val playColor: Long,
     val buttonBg: Long,
-    val buttonActiveBg: Long,
-    val buttonActiveColor: Long,
     val glassTint: Float,
-    val wallpaperOpacity: Float,
 ) {
     companion object {
         fun default() = ColorThemeData(
@@ -690,7 +684,6 @@ data class ColorThemeData(
             description = "Classic dark Spotify palette.",
             bgTop = 0xFF121212L,
             bgBottom = 0xFF000000L,
-            bgGlow = 0x261ED760L,
             accent = 0xFF1ED760L,
             text = 0xFFFFFFFFL,
             muted = 0xFFB3B3B3L,
@@ -701,10 +694,7 @@ data class ColorThemeData(
             playBg = 0xFF1ED760L,
             playColor = 0xFF000000L,
             buttonBg = 0xFF2A2A2AL,
-            buttonActiveBg = 0xFFFFFFFFL,
-            buttonActiveColor = 0xFF000000L,
             glassTint = 0.22f,
-            wallpaperOpacity = 0f,
         )
 
         fun fromJson(o: JSONObject) = ColorThemeData(
@@ -714,7 +704,6 @@ data class ColorThemeData(
             description = o.optString("description", ""),
             bgTop = o.optLong("bg_top", 0xFF121212L) and 0xFFFFFFFFL,
             bgBottom = o.optLong("bg_bottom", 0xFF000000L) and 0xFFFFFFFFL,
-            bgGlow = o.optLong("bg_glow", 0x261ED760L) and 0xFFFFFFFFL,
             accent = o.optLong("accent", 0xFF1ED760L) and 0xFFFFFFFFL,
             text = o.optLong("text", 0xFFFFFFFFL) and 0xFFFFFFFFL,
             muted = o.optLong("muted", 0xFFB3B3B3L) and 0xFFFFFFFFL,
@@ -725,10 +714,7 @@ data class ColorThemeData(
             playBg = o.optLong("play_bg", 0xFF1ED760L) and 0xFFFFFFFFL,
             playColor = o.optLong("play_color", 0xFF000000L) and 0xFFFFFFFFL,
             buttonBg = o.optLong("button_bg", 0xFF2A2A2AL) and 0xFFFFFFFFL,
-            buttonActiveBg = o.optLong("button_active_bg", 0xFFFFFFFFL) and 0xFFFFFFFFL,
-            buttonActiveColor = o.optLong("button_active_color", 0xFF000000L) and 0xFFFFFFFFL,
             glassTint = o.optDouble("glass_tint", 0.22).toFloat(),
-            wallpaperOpacity = o.optDouble("wallpaper_opacity", 0.0).toFloat(),
         )
     }
 }
@@ -762,23 +748,12 @@ data class GenrePage(
         fun fromJson(o: JSONObject): GenrePage {
             val tArr = o.optJSONArray("tiles") ?: JSONArray()
             val tiles = (0 until tArr.length()).map { BrowseCard.fromJson(tArr.getJSONObject(it)) }
-            val sArr = o.optJSONArray("sections") ?: JSONArray()
-            val sections = (0 until sArr.length()).map {
-                val s = sArr.getJSONObject(it)
-                HomeSection(
-                    title = s.optString("title"),
-                    subtitle = s.optString("subtitle"),
-                    uri = s.optString("uri"),
-                    recent = s.optBoolean("recent"),
-                    cards = Card.listFromJson(s.optJSONArray("cards")),
-                )
-            }
             return GenrePage(
                 title = o.optString("title"),
                 subtitle = o.optString("subtitle"),
                 color = o.optIntOrNull("color"),
                 tiles = tiles,
-                sections = sections,
+                sections = HomeSection.listFromJson(o.optJSONArray("sections")),
             )
         }
     }

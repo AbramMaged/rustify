@@ -1,18 +1,18 @@
 package io.github.abrammaged.rustify.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,15 +66,20 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.abrammaged.rustify.EqConstants
 import io.github.abrammaged.rustify.RustifyViewModel
 import io.github.abrammaged.rustify.UiState
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -99,8 +103,8 @@ fun EqualizerSheet(
     val theme = LocalRustifyTheme.current
     val player by vm.playback.collectAsState()
     val audio = ui.audioSettings
-    val spectrum by vm.eqSpectrum.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var showResponse by remember { mutableStateOf(false) }
     var showSpectrum by remember { mutableStateOf(true) }
@@ -116,6 +120,22 @@ fun EqualizerSheet(
 
     LaunchedEffect(showResponse) {
         if (showResponse) vm.loadEqResponse()
+    }
+
+    val wantSpectrum = showSpectrum && !showResponse && player.isPlaying && !player.isRemote
+    LaunchedEffect(lifecycleOwner, wantSpectrum) {
+        if (!wantSpectrum) {
+            vm.setSpectrumPollingActive(false)
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                vm.setSpectrumPollingActive(true)
+                awaitCancellation()
+            } finally {
+                vm.setSpectrumPollingActive(false)
+            }
+        }
     }
 
     ModalBottomSheet(
@@ -382,7 +402,8 @@ fun EqualizerSheet(
                 accent = theme.accent,
                 showResponse = showResponse,
                 responseDb = ui.eqResponse,
-                spectrum = if (showSpectrum && player.isPlaying && !player.isRemote) spectrum else emptyList(),
+                spectrumFlow = vm.eqSpectrum,
+                showSpectrumBars = wantSpectrum,
                 selectedBand = selectedBand,
                 onSelectBand = { selectedBand = it },
                 onChange = { next12, persist ->
@@ -631,7 +652,8 @@ private fun DesktopEqGraph(
     accent: Color,
     showResponse: Boolean,
     responseDb: List<Float>,
-    spectrum: List<Float>,
+    spectrumFlow: StateFlow<List<Float>>,
+    showSpectrumBars: Boolean,
     selectedBand: Int,
     onSelectBand: (Int) -> Unit,
     onChange: (List<Float>, Boolean) -> Unit,
@@ -713,79 +735,96 @@ private fun DesktopEqGraph(
             }
 
             // Keyed ONLY on (indices, showResponse) — NEVER on gains12 so drags never cancel mid-gesture!
-            Canvas(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .pointerInput(indices, showResponse) {
-                        if (showResponse) return@pointerInput
-                        detectTapGestures(
-                            onDoubleTap = { offset ->
-                                val idx = bandIndexAt(offset.x, size.width.toFloat())
-                                val next = latestGains.toMutableList()
-                                next[indices[idx]] = 0f
-                                latestOnSelect(idx)
-                                latestOnChange(next, true)
-                            },
-                        )
-                    }
-                    .pointerInput(indices, showResponse) {
-                        if (showResponse) return@pointerInput
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val padY = 12f
-                            val usableH = (h - padY * 2f).coerceAtLeast(1f)
-                            val midY = h * 0.5f
-                            val scale = (usableH * 0.5f) / EqConstants.MAX_DB
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (showSpectrumBars) {
+                    EqSpectrumOverlay(spectrumFlow = spectrumFlow, modifier = Modifier.fillMaxSize())
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(indices, showResponse) {
+                            if (showResponse) return@pointerInput
+                            var lastTapTimeMs = 0L
+                            var lastTapBand = -1
+                            val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val padY = 12f
+                                val usableH = (h - padY * 2f).coerceAtLeast(1f)
+                                val midY = h * 0.5f
+                                val scale = (usableH * 0.5f) / EqConstants.MAX_DB
 
-                            val localIdx = bandIndexAt(down.position.x, w)
-                            val bandIdx = indices[localIdx]
-                            draggingBand = localIdx
-                            latestOnSelect(localIdx)
+                                val localIdx = bandIndexAt(down.position.x, w)
+                                val bandIdx = indices[localIdx]
+                                draggingBand = localIdx
+                                latestOnSelect(localIdx)
 
-                            // Desktop grab-offset: touching near the dot holds it cleanly without jumping.
-                            val currentDb = latestGains.getOrElse(bandIdx) { 0f }
-                            val dotY = midY - currentDb * scale
-                            val grabOff = if (abs(down.position.y - dotY) <= 36f) down.position.y - dotY else 0f
+                                // Desktop grab-offset: touching near the dot holds it cleanly without jumping.
+                                val currentDb = latestGains.getOrElse(bandIdx) { 0f }
+                                val dotY = midY - currentDb * scale
+                                val grabOff = if (abs(down.position.y - dotY) <= 36f) down.position.y - dotY else 0f
 
-                            fun applyPointerY(py: Float, persist: Boolean) {
-                                var db = (midY - (py - grabOff)) / scale
-                                if (abs(db) < 0.14f) db = 0f
-                                db = snapTenth(db.coerceIn(-EqConstants.MAX_DB, EqConstants.MAX_DB))
-                                val cur = latestGains
-                                if (persist || abs(cur.getOrElse(bandIdx) { 0f } - db) >= 0.05f) {
-                                    val next = cur.toMutableList()
-                                    next[bandIdx] = db
-                                    latestOnChange(next, persist)
+                                fun applyPointerY(py: Float, persist: Boolean) {
+                                    var db = (midY - (py - grabOff)) / scale
+                                    if (abs(db) < 0.14f) db = 0f
+                                    db = snapTenth(db.coerceIn(-EqConstants.MAX_DB, EqConstants.MAX_DB))
+                                    val cur = latestGains
+                                    if (persist || abs(cur.getOrElse(bandIdx) { 0f } - db) >= 0.05f) {
+                                        val next = cur.toMutableList()
+                                        next[bandIdx] = db
+                                        latestOnChange(next, persist)
+                                    }
                                 }
-                            }
 
-                            if (grabOff == 0f) {
-                                applyPointerY(down.position.y, persist = false)
-                            }
-                            down.consume()
+                                if (grabOff == 0f) {
+                                    applyPointerY(down.position.y, persist = false)
+                                }
+                                down.consume()
 
-                            var lastY = down.position.y
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    change.consume()
-                                    applyPointerY(lastY, persist = true)
-                                    break
+                                var lastY = down.position.y
+                                var totalMove = 0f
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        val now = SystemClock.uptimeMillis()
+                                        if (totalMove < touchSlop &&
+                                            localIdx == lastTapBand &&
+                                            (now - lastTapTimeMs) <= doubleTapTimeout
+                                        ) {
+                                            lastTapTimeMs = 0L
+                                            lastTapBand = -1
+                                            val next = latestGains.toMutableList()
+                                            next[bandIdx] = 0f
+                                            latestOnChange(next, true)
+                                        } else {
+                                            if (totalMove < touchSlop) {
+                                                lastTapTimeMs = now
+                                                lastTapBand = localIdx
+                                            } else {
+                                                lastTapTimeMs = 0L
+                                                lastTapBand = -1
+                                            }
+                                            applyPointerY(lastY, persist = true)
+                                        }
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    if (delta != Offset.Zero) {
+                                        totalMove += delta.getDistance()
+                                        lastY = change.position.y
+                                        change.consume()
+                                        applyPointerY(lastY, persist = false)
+                                    }
                                 }
-                                if (change.positionChange() != Offset.Zero) {
-                                    lastY = change.position.y
-                                    change.consume()
-                                    applyPointerY(lastY, persist = false)
-                                }
+                                draggingBand = -1
                             }
-                            draggingBand = -1
-                        }
-                    },
-            ) {
+                        },
+                ) {
                 val w = size.width
                 val h = size.height
                 val padY = 12f
@@ -817,30 +856,6 @@ private fun DesktopEqGraph(
                             start = Offset(x, padY),
                             end = Offset(x, h - padY),
                             strokeWidth = if (hot) 1.5f else 1f,
-                        )
-                    }
-                }
-
-                if (spectrum.isNotEmpty()) {
-                    val pitch = w / spectrum.size.toFloat()
-                    val barW = (pitch * 0.62f).coerceAtMost(10.dp.toPx())
-                    val floor = h - padY
-                    spectrum.forEachIndexed { i, rawLevel ->
-                        val level = rawLevel.coerceIn(0f, 1f)
-                        val barH = (level * usableH).coerceAtLeast(2f)
-                        val cx = (i + 0.5f) * pitch
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.05f + 0.22f * level),
-                                    Color.White.copy(alpha = 0.035f),
-                                ),
-                                startY = floor - barH,
-                                endY = floor,
-                            ),
-                            topLeft = Offset(cx - barW * 0.5f, floor - barH),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
                         )
                     }
                 }
@@ -925,6 +940,7 @@ private fun DesktopEqGraph(
                     }
                 }
             }
+            }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -941,6 +957,46 @@ private fun DesktopEqGraph(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Isolated leaf composable collecting 30 FPS FFT spectrum updates so the rest of [EqualizerSheet]
+ * never recomposes on spectrum ticks.
+ */
+@Composable
+private fun EqSpectrumOverlay(
+    spectrumFlow: StateFlow<List<Float>>,
+    modifier: Modifier = Modifier,
+) {
+    val spectrum by spectrumFlow.collectAsState()
+    Canvas(modifier = modifier) {
+        if (spectrum.isEmpty()) return@Canvas
+        val w = size.width
+        val h = size.height
+        val padY = 12f
+        val usableH = (h - padY * 2f).coerceAtLeast(1f)
+        val pitch = w / spectrum.size.toFloat()
+        val barW = (pitch * 0.62f).coerceAtMost(10.dp.toPx())
+        val floor = h - padY
+        spectrum.forEachIndexed { i, rawLevel ->
+            val level = rawLevel.coerceIn(0f, 1f)
+            val barH = (level * usableH).coerceAtLeast(2f)
+            val cx = (i + 0.5f) * pitch
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.05f + 0.22f * level),
+                        Color.White.copy(alpha = 0.035f),
+                    ),
+                    startY = floor - barH,
+                    endY = floor,
+                ),
+                topLeft = Offset(cx - barW * 0.5f, floor - barH),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+            )
         }
     }
 }

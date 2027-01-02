@@ -9,19 +9,21 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 
 enum class MainTab { Home, Search, Library }
 
@@ -177,13 +179,17 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private var loginJob: Job? = null
     private var searchJob: Job? = null
     private var eqDragJob: Job? = null
+    private var tempoJob: Job? = null
+    private var lyricsJob: Job? = null
     private var remoteVolumeJob: Job? = null
     private var spectrumJob: Job? = null
     private var sleepJob: Job? = null
     private var downloadPollJob: Job? = null
+    private var sessionSaveJob: Job? = null
     private var lastCheckedTrackUri: String? = null
     private var detailSeq: Long = 0
     private val detailCache = LinkedHashMap<DetailRoute, DetailContent>()
+    private val processIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var posAnchorMs: Long = 0L
@@ -226,7 +232,8 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                 val snap = _playback.value
                 if (snap.signedIn && snap.isPlaying) {
                     val elapsed = (SystemClock.elapsedRealtime() - posAnchorClock).coerceAtLeast(0L)
-                    val est = (posAnchorMs + elapsed).coerceIn(0L, snap.durationMs.coerceAtLeast(0L))
+                    val speed = snap.pace.takeIf { it.isFinite() && it > 0f } ?: 1f
+                    val est = (posAnchorMs + (elapsed * speed).toLong()).coerceIn(0L, snap.durationMs.coerceAtLeast(0L))
                     _positionMs.value = est
                     resyncTicks += 1
                     if (resyncTicks >= 16) {
@@ -257,6 +264,12 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         val currUri = snap.nowPlaying?.uri
         if (currUri != prevUri || snap.isOn != prevIsOn) {
             PlaybackService.sync(getApplication(), snap)
+        }
+        if (currUri == null && _ui.value.playerExpanded) {
+            _ui.update { it.copy(playerExpanded = false, lyricsVisible = false) }
+        }
+        if (currUri != null && !snap.isRemote && (currUri != prevUri || snap.paused != prev.paused)) {
+            scheduleSessionPersist()
         }
         if (currUri != null && currUri != prevUri && prevUri != null && _ui.value.sleepAtTrackEnd) {
             _ui.update { it.copy(sleepAtTrackEnd = false) }
@@ -376,16 +389,33 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         loadProfileAndSettings()
     }
 
+    private fun scheduleSessionPersist() {
+        sessionSaveJob?.cancel()
+        sessionSaveJob = processIoScope.launch {
+            delay(400)
+            RustifyBridge.saveSession()
+        }
+    }
+
     fun persistPlaybackSession() {
-        viewModelScope.launch {
+        sessionSaveJob?.cancel()
+        processIoScope.launch {
             RustifyBridge.saveSession()
         }
     }
 
     fun logout() {
         loginJob?.cancel()
+        searchJob?.cancel()
+        eqDragJob?.cancel()
+        tempoJob?.cancel()
+        lyricsJob?.cancel()
+        remoteVolumeJob?.cancel()
         sleepJob?.cancel()
         spectrumJob?.cancel()
+        downloadPollJob?.cancel()
+        sessionSaveJob?.cancel()
+        lastCheckedTrackUri = null
         detailCache.clear()
         viewModelScope.launch {
             RustifyBridge.logout()
@@ -436,29 +466,34 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openSheet(sheet: ActiveSheet?) {
-        _ui.update { it.copy(activeSheet = sheet) }
+    fun setSpectrumPollingActive(active: Boolean) {
         spectrumJob?.cancel()
         spectrumJob = null
+        if (!active) return
+        spectrumJob = viewModelScope.launch {
+            while (true) {
+                val pro = _ui.value.audioSettings.eqPro
+                val barCount = if (pro) 60 else 30
+                if (_playback.value.isPlaying && !_playback.value.isRemote) {
+                    RustifyBridge.loadEqSpectrum(pro).onSuccess { bars ->
+                        if (bars.isNotEmpty()) _eqSpectrum.value = bars
+                    }
+                } else if (_eqSpectrum.value.size != barCount || _eqSpectrum.value.any { it > 0.005f }) {
+                    _eqSpectrum.value = List(barCount) { 0f }
+                }
+                delay(33)
+            }
+        }
+    }
+
+    fun openSheet(sheet: ActiveSheet?) {
+        _ui.update { it.copy(activeSheet = sheet) }
+        if (sheet != ActiveSheet.Equalizer) {
+            setSpectrumPollingActive(false)
+        }
         when (sheet) {
             ActiveSheet.Devices -> refreshDevices()
-            ActiveSheet.Equalizer -> {
-                loadEqResponse()
-                spectrumJob = viewModelScope.launch {
-                    while (true) {
-                        val pro = _ui.value.audioSettings.eqPro
-                        val barCount = if (pro) 60 else 30
-                        if (_playback.value.isPlaying && !_playback.value.isRemote) {
-                            RustifyBridge.loadEqSpectrum(pro).onSuccess { bars ->
-                                if (bars.isNotEmpty()) _eqSpectrum.value = bars
-                            }
-                        } else if (_eqSpectrum.value.size != barCount || _eqSpectrum.value.any { it > 0.005f }) {
-                            _eqSpectrum.value = List(barCount) { 0f }
-                        }
-                        delay(33)
-                    }
-                }
-            }
+            ActiveSheet.Equalizer -> loadEqResponse()
             ActiveSheet.Mix, ActiveSheet.TransposeTempo -> {
                 loadPlaybackExtras()
                 _playback.value.nowPlaying?.uri?.let { uri ->
@@ -611,11 +646,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         val mediaIndex = LocalAudioArt.queryMediaStoreIndex(getApplication())
         tracks.map { track ->
             val filePath = paths[track.uri]
-            val ids = if (filePath != null) {
-                mediaIndex[filePath] ?: runCatching { File(filePath).canonicalPath }.getOrNull()?.let { mediaIndex[it] }
-            } else {
-                null
-            }
+            val ids = filePath?.let { LocalAudioArt.lookupMediaIds(mediaIndex, it) }
             if (ids != null || !filePath.isNullOrBlank()) {
                 track.copy(
                     artUrl = LocalAudioArt.buildUri(
@@ -701,16 +732,28 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             showToast("Saving \"${track.title}\" to device…")
             RustifyBridge.exportTrack(track, dir.absolutePath)
                 .onSuccess { (fileName, fullPath) ->
-                    val savedPublic = publishToPublicMusicStore(fileName, fullPath, track)
-                    if (savedPublic) {
+                    val publicPath = publishToPublicMusicStore(fileName, fullPath, track)
+                    if (publicPath != null) {
                         // Avoid keeping a duplicate copy inside app-private storage once published to Music/Rustify.
                         runCatching { File(fullPath).delete() }
+                        val rescanTargets = listOfNotNull(
+                            dir.absolutePath,
+                            publicPath.takeIf { it.isNotBlank() },
+                            runCatching {
+                                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Rustify").absolutePath
+                            }.getOrNull(),
+                        ).distinct()
+                        RustifyBridge.scanLocalFiles(rescanTargets).onSuccess { (list, paths) ->
+                            val enriched = enrichLocalTrackArt(list, paths)
+                            _ui.update { it.copy(localTracks = enriched) }
+                        }
+                    } else {
+                        loadLocalFiles()
                     }
                     showToast(
-                        if (savedPublic) "Saved $fileName to Music/Rustify"
+                        if (publicPath != null) "Saved $fileName to Music/Rustify"
                         else "Saved $fileName"
                     )
-                    loadLocalFiles()
                 }
                 .onFailure { err ->
                     showToast(err.message ?: "Could not save track to device")
@@ -721,39 +764,50 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Copies exported audio into Android's public MediaStore (`Music/Rustify`) on API 29+
      * so exported tracks survive app uninstall and appear in system music players without
-     * needing legacy storage permissions.
+     * needing legacy storage permissions. Returns the public file path (or `""` if path lookup is unavailable)
+     * on success, or `null` on failure (cleaning up any pending row).
      */
     private suspend fun publishToPublicMusicStore(
         fileName: String,
         sourcePath: String,
         track: Track,
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+    ): String? = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext null
         val src = File(sourcePath)
-        if (!src.isFile) return@withContext false
-        runCatching {
-            val resolver = getApplication<Application>().contentResolver
-            val mime = if (fileName.endsWith(".flac", ignoreCase = true)) "audio/flac" else "audio/ogg"
-            val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Audio.Media.TITLE, track.title)
-                put(MediaStore.Audio.Media.ARTIST, track.artists)
-                track.albumName?.let { put(MediaStore.Audio.Media.ALBUM, it) }
-                put(MediaStore.Audio.Media.MIME_TYPE, mime)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Rustify")
-                put(MediaStore.Audio.Media.IS_MUSIC, 1)
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out) }
-            } ?: return@runCatching false
+        if (!src.isFile) return@withContext null
+        val resolver = getApplication<Application>().contentResolver
+        val mime = if (fileName.endsWith(".flac", ignoreCase = true)) "audio/flac" else "audio/ogg"
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Audio.Media.TITLE, track.title)
+            put(MediaStore.Audio.Media.ARTIST, track.artists)
+            track.albumName?.let { put(MediaStore.Audio.Media.ALBUM, it) }
+            put(MediaStore.Audio.Media.MIME_TYPE, mime)
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Rustify")
+            put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = runCatching {
+            resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return@withContext null
+        val copied = runCatching {
+            val out = resolver.openOutputStream(uri) ?: error("Unable to open MediaStore stream")
+            out.use { dst -> src.inputStream().use { inp -> inp.copyTo(dst) } }
             values.clear()
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             true
         }.getOrDefault(false)
+        if (!copied) {
+            runCatching { resolver.delete(uri, null, null) }
+            return@withContext null
+        }
+        val resolvedPath = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+        resolvedPath ?: ""
     }
 
     fun setLibrarySort(sort: String) {
@@ -973,6 +1027,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun cacheDetail(route: DetailRoute, content: DetailContent) {
         if (content is DetailContent.Error || content is DetailContent.Loading) return
+        if (route is DetailRoute.Recents || route is DetailRoute.WhatsNew) return
         if (detailCache.size >= 16 && !detailCache.containsKey(route)) {
             detailCache.keys.firstOrNull()?.let { detailCache.remove(it) }
         }
@@ -1158,7 +1213,10 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(likedTracks = it.likedTracks + (track.uri to target)) }
         viewModelScope.launch {
             RustifyBridge.setLiked(track.uri, target)
-                .onSuccess { showToast(if (target) "Saved to Liked Songs" else "Removed from Liked Songs") }
+                .onSuccess {
+                    detailCache.keys.removeAll { it is DetailRoute.Playlist && it.uri == "spotify:collection:tracks" }
+                    showToast(if (target) "Saved to Liked Songs" else "Removed from Liked Songs")
+                }
                 .onFailure {
                     _ui.update { s -> s.copy(likedTracks = s.likedTracks + (track.uri to currentlyLiked)) }
                     showToast("Could not update Liked Songs")
@@ -1219,7 +1277,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             RustifyBridge.addToPlaylist(playlistUri, track.uri)
                 .onSuccess {
-                    detailCache.remove(DetailRoute.Playlist(playlistUri, playlistName))
+                    detailCache.keys.removeAll { it is DetailRoute.Playlist && it.uri == playlistUri }
                     showToast("Added to \"$playlistName\"")
                     openSheet(null)
                 }
@@ -1239,17 +1297,24 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadLyricsForCurrent() {
         val uri = _playback.value.nowPlaying?.uri ?: return
-        viewModelScope.launch {
-            _ui.update { it.copy(lyricsTrackUri = uri, lyricsLoading = true, lyricsError = null) }
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _ui.update { it.copy(lyricsTrackUri = uri, lyrics = null, lyricsLoading = true, lyricsError = null) }
             RustifyBridge.loadLyrics(uri)
-                .onSuccess { data -> _ui.update { it.copy(lyrics = data, lyricsLoading = false) } }
+                .onSuccess { data ->
+                    if (_playback.value.nowPlaying?.uri == uri) {
+                        _ui.update { it.copy(lyrics = data, lyricsLoading = false) }
+                    }
+                }
                 .onFailure { err ->
-                    _ui.update {
-                        it.copy(
-                            lyrics = null,
-                            lyricsLoading = false,
-                            lyricsError = err.message ?: "No lyrics available",
-                        )
+                    if (_playback.value.nowPlaying?.uri == uri) {
+                        _ui.update {
+                            it.copy(
+                                lyrics = null,
+                                lyricsLoading = false,
+                                lyricsError = err.message ?: "No lyrics available",
+                            )
+                        }
                     }
                 }
         }
@@ -1330,12 +1395,15 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         vinyl: Boolean? = null,
         trackUri: String? = null,
         songPace: Float? = null,
+        persist: Boolean = true,
     ) {
-        viewModelScope.launch {
-            RustifyBridge.setTempo(unit, all, allBpm, clearAllBpm, vinyl, trackUri, songPace)
+        tempoJob?.cancel()
+        tempoJob = viewModelScope.launch {
+            if (!persist) delay(45)
+            RustifyBridge.setTempo(unit, all, allBpm, clearAllBpm, vinyl, trackUri, songPace, persist)
                 .onSuccess { updated ->
                     _ui.update { it.copy(playbackExtras = updated) }
-                    syncPlayerSnapshot()
+                    if (persist) syncPlayerSnapshot()
                 }
                 .onFailure { showToast(it.message ?: "Could not update tempo") }
         }
@@ -1596,7 +1664,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 CustomTabsIntent.Builder().build().launchUrl(activity, Uri.parse(url))
             }.onFailure {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             }
         }
     }

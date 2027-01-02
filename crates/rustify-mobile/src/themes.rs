@@ -161,7 +161,13 @@ pub fn parse_css_theme(id: &str, css: &str) -> ColorThemeDto {
 
 pub fn parse_css_color(raw: &str) -> Option<u32> {
     let s = raw.trim();
+    if s.eq_ignore_ascii_case("transparent") {
+        return Some(0);
+    }
     if let Some(hex) = s.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         return match hex.len() {
             3 => {
                 let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;

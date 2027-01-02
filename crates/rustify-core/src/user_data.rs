@@ -281,17 +281,35 @@ pub fn read_json_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Option
     }
 }
 
-/// Replaces a settings file in one step.
+/// Replaces a settings file atomically using a unique temporary file per write.
 pub fn write_settings(path: &Path, bytes: &[u8]) -> Result<(), SpotifyError> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     if UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
         return Err(std::io::Error::other("the settings could not be read").into());
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    let stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings");
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 

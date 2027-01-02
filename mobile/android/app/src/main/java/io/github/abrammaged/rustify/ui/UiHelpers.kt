@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -232,6 +233,8 @@ fun SpotifySeekBar(
     thumbColor: Color = Color.White,
 ) {
     val haptic = LocalHapticFeedback.current
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentOnFinish by rememberUpdatedState(onValueChangeFinished)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-4f)
     val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var dragging by remember { mutableStateOf(false) }
@@ -250,8 +253,8 @@ fun SpotifySeekBar(
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val nextFrac = (offset.x / w).coerceIn(0f, 1f)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onValueChange(valueRange.start + nextFrac * span)
-                    onValueChangeFinished()
+                    currentOnChange(valueRange.start + nextFrac * span)
+                    currentOnFinish()
                 }
             }
             .pointerInput(valueRange) {
@@ -261,21 +264,21 @@ fun SpotifySeekBar(
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val nextFrac = (offset.x / w).coerceIn(0f, 1f)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onValueChange(valueRange.start + nextFrac * span)
+                        currentOnChange(valueRange.start + nextFrac * span)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val nextFrac = (change.position.x / w).coerceIn(0f, 1f)
-                        onValueChange(valueRange.start + nextFrac * span)
+                        currentOnChange(valueRange.start + nextFrac * span)
                     },
                     onDragEnd = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnFinish()
                     },
                     onDragCancel = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnFinish()
                     },
                 )
             },
@@ -658,4 +661,37 @@ object KeyTheory {
         val diff = ((targetPitchClass - basePitchClass) % 12 + 12) % 12
         return if (diff > 6) diff - 12 else diff
     }
+}
+
+/**
+ * Formats a playback speed like `1.0f -> "1"`, `1.25f -> "1.25"` using [java.util.Locale.US]
+ * so comma-decimal locales never render `"1,×"`.
+ */
+fun formatSpeedLabel(speed: Float): String =
+    String.format(java.util.Locale.US, "%.2f", speed).trimEnd('0').trimEnd('.')
+
+/**
+ * Slices a lyric line using Rust's UTF-8 byte offsets ([io.github.abrammaged.rustify.LyricSyllable.start])
+ * instead of UTF-16 char indices, preserving leading prefixes and multibyte CJK/Arabic/curly quotes.
+ */
+fun sliceUtf8Syllables(
+    words: String,
+    syllables: List<io.github.abrammaged.rustify.LyricSyllable>,
+): List<Pair<String, io.github.abrammaged.rustify.LyricSyllable?>> {
+    if (words.isEmpty() || syllables.isEmpty()) return emptyList()
+    val utf8 = words.toByteArray(Charsets.UTF_8)
+    val len = utf8.size
+    val out = ArrayList<Pair<String, io.github.abrammaged.rustify.LyricSyllable?>>(syllables.size + 1)
+    val firstStart = syllables.first().start.coerceIn(0, len)
+    if (firstStart > 0) {
+        out.add(String(utf8, 0, firstStart, Charsets.UTF_8) to null)
+    }
+    for (i in syllables.indices) {
+        val s = syllables[i]
+        val startByte = s.start.coerceIn(0, len)
+        val endByte = (if (i + 1 < syllables.size) syllables[i + 1].start else len).coerceIn(startByte, len)
+        if (endByte <= startByte) continue
+        out.add(String(utf8, startByte, endByte - startByte, Charsets.UTF_8) to s)
+    }
+    return out
 }

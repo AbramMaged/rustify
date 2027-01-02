@@ -132,7 +132,7 @@ fun TransposeTempoSheet(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(speeds) { sp ->
                             SpotifyPill(
-                                label = "${"%.2f".format(sp).trimEnd('0').trimEnd('.')}×",
+                                label = "${formatSpeedLabel(sp)}×",
                                 selected = abs(extras.podcastPace - sp) < 0.03f,
                                 onClick = { vm.setPodcastPace(sp) },
                             )
@@ -319,15 +319,25 @@ fun TransposeTempoSheet(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    var dragPace by remember(currentPace, tempoForAll, track?.uri) { mutableStateOf<Float?>(null) }
+                    val displayPace = (dragPace ?: currentPace).coerceIn(0.5f, 1.5f)
                     SpotifySeekBar(
-                        value = currentPace.coerceIn(0.5f, 1.5f),
+                        value = displayPace,
                         valueRange = 0.5f..1.5f,
                         onValueChange = { v ->
                             val snapped = (v * 20f).roundToInt() / 20f
-                            if (tempoForAll) vm.setTempo(all = snapped, clearAllBpm = true)
-                            else vm.setTempo(trackUri = track?.uri, songPace = snapped)
+                            if (dragPace != snapped) {
+                                dragPace = snapped
+                                if (tempoForAll) vm.setTempo(all = snapped, clearAllBpm = true, persist = false)
+                                else vm.setTempo(trackUri = track?.uri, songPace = snapped, persist = false)
+                            }
                         },
-                        onValueChangeFinished = {},
+                        onValueChangeFinished = {
+                            val finalPace = dragPace ?: displayPace
+                            dragPace = null
+                            if (tempoForAll) vm.setTempo(all = finalPace, clearAllBpm = true, persist = true)
+                            else vm.setTempo(trackUri = track?.uri, songPace = finalPace, persist = true)
+                        },
                         activeColor = theme.accent,
                         inactiveColor = Color(0x33FFFFFF),
                     )
@@ -356,13 +366,13 @@ fun TransposeTempoSheet(
                     SpotifyPill(
                         label = player.abAMs?.let { "A · ${formatDuration(it)}" } ?: "Set A",
                         selected = player.abAMs != null,
-                        onClick = { vm.setAbRepeat("a") },
+                        onClick = { vm.setAbRepeat("set_a") },
                         modifier = Modifier.weight(1f),
                     )
                     SpotifyPill(
                         label = player.abBMs?.let { "B · ${formatDuration(it)}" } ?: "Set B",
                         selected = player.abBMs != null,
-                        onClick = { vm.setAbRepeat("b") },
+                        onClick = { vm.setAbRepeat("set_b") },
                         modifier = Modifier.weight(1f),
                     )
                     SpotifyPill(
@@ -716,21 +726,21 @@ fun TrackMenuSheet(
                 }
             }
             HorizontalDivider(color = theme.surfaceBorder)
-            SheetActionRow(
-                icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                label = if (liked) "Remove from Liked Songs" else "Save to Liked Songs",
-                highlight = liked,
-                onClick = {
-                    vm.toggleLikeTrack(track)
-                    onDismiss()
-                },
-            )
-            SheetActionRow(
-                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                label = "Add to playlist",
-                onClick = { vm.openSheet(io.github.abrammaged.rustify.ActiveSheet.AddToPlaylist(track)) },
-            )
             if (!track.uri.startsWith("spotify:local:")) {
+                SheetActionRow(
+                    icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = if (liked) "Remove from Liked Songs" else "Save to Liked Songs",
+                    highlight = liked,
+                    onClick = {
+                        vm.toggleLikeTrack(track)
+                        onDismiss()
+                    },
+                )
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    label = "Add to playlist",
+                    onClick = { vm.openSheet(io.github.abrammaged.rustify.ActiveSheet.AddToPlaylist(track)) },
+                )
                 SheetActionRow(
                     icon = Icons.Rounded.Download,
                     label = "Download to device (OGG / FLAC)",

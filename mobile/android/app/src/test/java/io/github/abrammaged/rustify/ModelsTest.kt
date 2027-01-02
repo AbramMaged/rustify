@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -318,5 +319,54 @@ class ModelsTest {
         assertEquals(1, savedEq.savedPresets.size)
         assertEquals("Headphones", savedEq.savedPresets[0].name)
         assertEquals(5.5f, savedEq.savedPresets[0].gains[1], 0.001f)
+    }
+
+    @Test
+    fun utf8SyllableSlicingLocaleSpeedAndKeyEdgeCasesWork() {
+        // Japanese: 4 chars, 12 UTF-8 bytes ("夢"=3, "を"=3, "見"=3, "る"=3)
+        val jpWords = "夢を見る"
+        val jpSyls = listOf(
+            LyricSyllable(start = 0, startMs = 0, endMs = 300),
+            LyricSyllable(start = 3, startMs = 300, endMs = 600),
+            LyricSyllable(start = 6, startMs = 600, endMs = 900),
+            LyricSyllable(start = 9, startMs = 900, endMs = 1200),
+        )
+        val jpChunks = io.github.abrammaged.rustify.ui.sliceUtf8Syllables(jpWords, jpSyls)
+        assertEquals(listOf("夢", "を", "見", "る"), jpChunks.map { it.first })
+
+        // Curly apostrophe is 3 UTF-8 bytes ("Don’t " = 8 bytes before "stop")
+        val enWords = "Don’t stop"
+        val stopByte = "Don’t ".toByteArray(Charsets.UTF_8).size
+        val enChunks = io.github.abrammaged.rustify.ui.sliceUtf8Syllables(
+            enWords,
+            listOf(LyricSyllable(0, 0, 500), LyricSyllable(stopByte, 500, 1000)),
+        )
+        assertEquals(listOf("Don’t ", "stop"), enChunks.map { it.first })
+
+        // Leading text before first syllable is preserved
+        val prefixChunks = io.github.abrammaged.rustify.ui.sliceUtf8Syllables(
+            "Oh yeah",
+            listOf(LyricSyllable(3, 200, 800)),
+        )
+        assertEquals(listOf("Oh ", "yeah"), prefixChunks.map { it.first })
+        assertNull(prefixChunks[0].second)
+
+        // Comma-decimal locale must still format speed labels with '.' and clean integers
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("1", io.github.abrammaged.rustify.ui.formatSpeedLabel(1.0f))
+            assertEquals("1.25", io.github.abrammaged.rustify.ui.formatSpeedLabel(1.25f))
+            assertEquals("1.5", io.github.abrammaged.rustify.ui.formatSpeedLabel(1.5f))
+            assertEquals("2", io.github.abrammaged.rustify.ui.formatSpeedLabel(2.0f))
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+
+        // KeyTheory edge cases
+        assertNull(io.github.abrammaged.rustify.ui.KeyTheory.parse("0A"))
+        assertNull(io.github.abrammaged.rustify.ui.KeyTheory.parse("13B"))
+        assertEquals(1, io.github.abrammaged.rustify.ui.KeyTheory.shortestDelta(11, 0))
+        assertEquals(-1, io.github.abrammaged.rustify.ui.KeyTheory.shortestDelta(0, 11))
     }
 }

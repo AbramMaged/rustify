@@ -134,6 +134,15 @@ class MainActivity : ComponentActivity() {
                 colorThemes.firstOrNull { it.id == appearance.colorThemeId } ?: ColorThemeData.default()
             }
             RustifyTheme(appearance = appearance, colorTheme = activeColor) {
+                val isLight = LocalRustifyTheme.current.isLight
+                LaunchedEffect(isLight) {
+                    val style = if (isLight) {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
                 RustifyRoot(activity = this, vm = vm)
             }
         }
@@ -293,10 +302,6 @@ private fun RustifyRoot(
                     .background(navBrush)
                     .navigationBarsPadding(),
             ) {
-                SnackbarHost(
-                    hostState = snackbar,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
                 MiniPlayerBar(
                     playbackFlow = vm.playback,
                     positionFlow = vm.positionMs,
@@ -359,6 +364,14 @@ private fun RustifyRoot(
             ) {
                 FullPlayerOverlay(ui = ui, vm = vm)
             }
+
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = if (ui.playerExpanded) 16.dp else 72.dp),
+            )
 
             if (appearance.snow && !appearance.reduceMotion) {
                 SnowOverlay()

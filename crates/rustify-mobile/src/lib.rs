@@ -348,5 +348,103 @@ mod tests {
                 t.id
             );
         }
+        let tb = crate::themes::all_color_themes()
+            .into_iter()
+            .find(|t| t.id == "true-black")
+            .expect("true-black theme");
+        assert_eq!(tb.bg_glow, 0);
+        assert_eq!(crate::themes::parse_css_color("transparent"), Some(0));
+        assert_eq!(crate::themes::parse_css_color("#éa"), None);
+    }
+
+    #[test]
+    fn ab_repeat_mix_no_transition_device_id_and_session_restore_contracts() {
+        use rustify_core::mix::Preset;
+        use rustify_player::AbRepeatAction;
+        use std::collections::HashSet;
+
+        assert_eq!(crate::engine::parse_ab_repeat_action("a"), AbRepeatAction::SetStart);
+        assert_eq!(crate::engine::parse_ab_repeat_action("set_a"), AbRepeatAction::SetStart);
+        assert_eq!(crate::engine::parse_ab_repeat_action("b"), AbRepeatAction::SetEnd);
+        assert_eq!(crate::engine::parse_ab_repeat_action("set_b"), AbRepeatAction::SetEnd);
+        assert_eq!(crate::engine::parse_ab_repeat_action("clear"), AbRepeatAction::Clear);
+
+        let no_tr = crate::engine::build_mix_transition("No Transition", 4, "none", "none");
+        assert_eq!(no_tr.preset, Some(Preset::NoTransition));
+        assert_eq!(
+            crate::engine::build_mix_transition("no_transition", 4, "none", "none").preset,
+            Some(Preset::NoTransition)
+        );
+
+        assert!(crate::connect::is_valid_device_id("abc-123_DEF"));
+        assert!(!crate::connect::is_valid_device_id(""));
+        assert!(!crate::connect::is_valid_device_id("../etc/passwd"));
+        assert!(!crate::connect::is_valid_device_id("dev/1?x=2"));
+
+        let mk = |uri: &str| TrackDto {
+            uri: uri.into(),
+            title: uri.into(),
+            artists: "A".into(),
+            artist_uri: None,
+            album_name: None,
+            album_uri: None,
+            duration_ms: 180_000,
+            art_url: None,
+            color: None,
+            playable: true,
+            explicit: false,
+        };
+        let saved = crate::engine::MobileLastSession {
+            account: "user1".into(),
+            context_uri: "rustify:local".into(),
+            context_label: "Local Files".into(),
+            tracks: vec![
+                mk("spotify:local:deleted0"),
+                mk("spotify:local:keep1"),
+                mk("spotify:local:keep2"),
+            ],
+            index: 2,
+            position_ms: 55_000,
+        };
+        let valid: HashSet<String> = ["spotify:local:keep1".into(), "spotify:local:keep2".into()].into();
+        let (tracks, idx, pos) =
+            crate::engine::filter_restored_session_tracks(&saved, &valid).expect("restored");
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(idx, 1);
+        assert_eq!(tracks[idx].uri, "spotify:local:keep2");
+        assert_eq!(pos, 55_000);
+
+        // If the previously playing track itself was deleted, reset position to 0.
+        let valid_without_target: HashSet<String> = ["spotify:local:keep1".into()].into();
+        let (tracks2, idx2, pos2) =
+            crate::engine::filter_restored_session_tracks(&saved, &valid_without_target)
+                .expect("fallback");
+        assert_eq!(tracks2[idx2].uri, "spotify:local:keep1");
+        assert_eq!(pos2, 0);
+    }
+
+    #[test]
+    fn concurrent_write_settings_never_corrupts_json() {
+        let dir = std::env::temp_dir().join(format!("rustify-write-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        let handles: Vec<_> = (0..6)
+            .map(|tid| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..15 {
+                        let body = format!(r#"{{"tid":{tid},"iter":{iter}}}"#);
+                        rustify_core::user_data::write_settings(&p, body.as_bytes()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).expect("valid final JSON");
+        assert!(parsed["tid"].is_number());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

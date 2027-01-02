@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -107,28 +109,30 @@ internal fun SpotifyQueueSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Queue", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (editMode && player.upcoming.any { it.source == "queue" }) {
-                        Surface(
-                            color = Color(0xFF333333),
-                            shape = CircleShape,
-                            modifier = Modifier.clip(CircleShape).clickable { vm.clearQueue() },
-                        ) {
-                            Text("Clear", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                if (!player.isRemote) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (editMode && player.upcoming.any { it.source == "queue" }) {
+                            Surface(
+                                color = Color(0xFF333333),
+                                shape = CircleShape,
+                                modifier = Modifier.clip(CircleShape).clickable { vm.clearQueue() },
+                            ) {
+                                Text("Clear", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                            }
                         }
-                    }
-                    Surface(
-                        color = if (editMode) theme.accent else Color(0xFF333333),
-                        shape = CircleShape,
-                        modifier = Modifier.clip(CircleShape).clickable { editMode = !editMode },
-                    ) {
-                        Text(
-                            if (editMode) "Done" else "Edit",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (editMode) theme.ink else Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                        )
+                        Surface(
+                            color = if (editMode) theme.accent else Color(0xFF333333),
+                            shape = CircleShape,
+                            modifier = Modifier.clip(CircleShape).clickable { editMode = !editMode },
+                        ) {
+                            Text(
+                                if (editMode) "Done" else "Edit",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (editMode) theme.ink else Color.White,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -194,7 +198,7 @@ internal fun SpotifyQueueSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { vm.playUpcoming(idx) }
+                            .clickable(enabled = !player.isRemote) { vm.playUpcoming(idx) }
                             .padding(vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -204,7 +208,7 @@ internal fun SpotifyQueueSheet(
                             Text(item.track.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(item.track.artists, fontSize = 13.sp, color = Color(0xAAFFFFFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (editMode && item.source == "queue") {
+                        if (!player.isRemote && editMode && item.source == "queue") {
                             if (idx > 0) {
                                 IconButton(onClick = { vm.moveUpcoming(idx, idx - 1) }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", tint = Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
@@ -218,7 +222,7 @@ internal fun SpotifyQueueSheet(
                             IconButton(onClick = { vm.removeUpcoming(idx) }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = Color(0xAAFFFFFF), modifier = Modifier.size(18.dp))
                             }
-                        } else {
+                        } else if (!player.isRemote) {
                             Icon(Icons.Rounded.DragHandle, contentDescription = null, tint = Color(0x88FFFFFF), modifier = Modifier.padding(horizontal = 6.dp))
                         }
                     }
@@ -314,6 +318,7 @@ fun ConnectDevicesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

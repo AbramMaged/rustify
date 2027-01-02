@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -45,22 +44,15 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
@@ -77,15 +69,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -95,14 +84,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import io.github.abrammaged.rustify.ActiveSheet
 import io.github.abrammaged.rustify.AuthUiState
 import io.github.abrammaged.rustify.BrowseCard
 import io.github.abrammaged.rustify.Card
-import io.github.abrammaged.rustify.DetailContent
 import io.github.abrammaged.rustify.DetailRoute
-import io.github.abrammaged.rustify.Episode
 import io.github.abrammaged.rustify.RecentItem
 import io.github.abrammaged.rustify.LibraryItem
 import io.github.abrammaged.rustify.R
@@ -570,13 +556,13 @@ fun SearchScreen(
     var searchTab by remember { mutableStateOf("top") }
     val focusRequester = remember { FocusRequester() }
 
-    BackHandler(enabled = searchActive) {
+    BackHandler(enabled = searchActive && !ui.playerExpanded && ui.detailStack.isEmpty()) {
         searchActive = false
         vm.onSearchQueryChange("")
     }
 
     LaunchedEffect(searchActive) {
-        if (searchActive) {
+        if (searchActive && ui.searchQuery.isEmpty()) {
             vm.loadRecentSearches()
             runCatching { focusRequester.requestFocus() }
         }
@@ -690,7 +676,7 @@ fun SearchScreen(
                             if (ui.searchQuery.isEmpty()) {
                                 Text(
                                     "What do you want to listen to?",
-                                    color = Color(0x99FFFFFF),
+                                    color = theme.textSecondary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Normal,
                                 )
@@ -713,7 +699,7 @@ fun SearchScreen(
                         }
                         if (ui.searchQuery.isNotEmpty()) {
                             IconButton(onClick = { vm.onSearchQueryChange("") }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = theme.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -899,8 +885,8 @@ fun SearchScreen(
                     ) {
                         if (searchTab == "top") {
                             // Modern Android Spotify unified vertical search rows (Artist -> Top songs -> Albums -> Playlists)
-                            res.artists.take(2).forEach { artist ->
-                                item(key = "top_art_${artist.uri}") {
+                            res.artists.take(2).forEachIndexed { idx, artist ->
+                                item(key = "top_art_${idx}_${artist.uri}") {
                                     SearchEntityRow(
                                         card = artist,
                                         subtitle = "Artist",
@@ -928,8 +914,8 @@ fun SearchScreen(
                                     onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
                                 )
                             }
-                            res.albums.take(4).forEach { album ->
-                                item(key = "top_alb_${album.uri}") {
+                            res.albums.take(4).forEachIndexed { idx, album ->
+                                item(key = "top_alb_${idx}_${album.uri}") {
                                     SearchEntityRow(
                                         card = album,
                                         subtitle = if (album.subtitle.isNotBlank()) "Album • ${album.subtitle}" else "Album",
@@ -944,8 +930,8 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            res.playlists.take(4).forEach { pl ->
-                                item(key = "top_pl_${pl.uri}") {
+                            res.playlists.take(4).forEachIndexed { idx, pl ->
+                                item(key = "top_pl_${idx}_${pl.uri}") {
                                     SearchEntityRow(
                                         card = pl,
                                         subtitle = "Playlist",
@@ -1310,6 +1296,16 @@ fun LibraryScreen(
 
         // Local audio files mode (exported Rustify files + device music)
         if (ui.libraryFilter == "local") {
+            val localQuery = ui.librarySearch.trim().lowercase()
+            val shownLocals = if (localQuery.isEmpty()) {
+                ui.localTracks
+            } else {
+                ui.localTracks.filter {
+                    it.title.lowercase().contains(localQuery) ||
+                        it.artists.lowercase().contains(localQuery) ||
+                        (it.albumName?.lowercase()?.contains(localQuery) == true)
+                }
+            }
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1317,7 +1313,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "${ui.localTracks.size} local files",
+                        "${shownLocals.size} local files",
                         style = MaterialTheme.typography.titleMedium,
                         color = theme.textPrimary,
                     )
@@ -1329,24 +1325,26 @@ fun LibraryScreen(
                     )
                 }
             }
-            if (ui.localTracks.isEmpty()) {
+            if (shownLocals.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            "No local music files scanned yet. Tap \"Scan device\" or use Track menu (⋮) → \"Download to device\" on any song.",
+                            if (ui.localTracks.isEmpty())
+                                "No local music files scanned yet. Tap \"Scan device\" or use Track menu (⋮) → \"Download to device\" on any song."
+                            else "No local songs match \"${ui.librarySearch}\".",
                             style = MaterialTheme.typography.bodyMedium,
                             color = theme.textSecondary,
                         )
                     }
                 }
             } else {
-                itemsIndexed(ui.localTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                itemsIndexed(shownLocals, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
                     TrackRow(
                         track = track,
                         active = player.nowPlaying?.uri == track.uri,
                         isPlaying = player.isPlaying,
                         liked = false,
-                        onClick = { vm.playContext("Local Files", "rustify:local", idx, ui.localTracks) },
+                        onClick = { vm.playContext("Local Files", "rustify:local", idx, shownLocals) },
                         onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
                     )
                 }

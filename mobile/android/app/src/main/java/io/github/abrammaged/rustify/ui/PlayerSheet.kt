@@ -703,7 +703,7 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                                 Icon(
                                     Icons.Rounded.Piano,
                                     contentDescription = "Key & Tempo",
-                                    tint = if (ui.playbackExtras.transposeSong != 0 || ui.playbackExtras.transposeAll != 0) theme.accent else Color(0xCCFFFFFF),
+                                    tint = if (ui.playbackExtras.transposeSong != 0) theme.accent else Color(0xCCFFFFFF),
                                     modifier = Modifier.size(21.dp),
                                 )
                             }
@@ -721,7 +721,7 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                     // Subtle Rustify Audio & DSP pills right below the fold (Codec, BPM + colored Camelot Key chip like desktop, Mix, Sleep)
                     val extras = ui.playbackExtras
                     val tempo = ui.currentTempo
-                    val effSemitones = if (extras.transposeSong != 0) extras.transposeSong else extras.transposeAll
+                    val effSemitones = extras.transposeSong
                     val (_, camelot) = KeyTheory.format(tempo?.key.orEmpty(), effSemitones)
                     val bpmText = tempo?.bpm?.takeIf { it > 0f }?.let { "${(it * player.pace).roundToInt()} BPM" }
                     val camelotBg = if (camelot.isNotEmpty()) {
@@ -953,13 +953,22 @@ private fun InlineLyricsPreviewCard(
     cardColor: Color,
     onExpand: () -> Unit,
 ) {
-    val lines = ui.lyrics?.lines.orEmpty()
+    val lyrics = ui.lyrics ?: return
+    val lines = lyrics.lines
     if (lines.isEmpty()) return
+    val isSynced = remember(lyrics.syncType, lines) {
+        !lyrics.syncType.equals("UNSYNCED", ignoreCase = true) && lines.any { it.startMs > 0L }
+    }
     val pos by positionFlow.collectAsState()
     val offsetMs = LocalRustifyTheme.current.appearance.lyricOffsetMs
     val effectivePos = (pos + offsetMs).coerceAtLeast(0L)
-    val activeIdx = remember(effectivePos, lines) { lines.indexOfLast { it.startMs <= effectivePos }.coerceAtLeast(0) }
-    val start = activeIdx.coerceAtMost((lines.size - 1).coerceAtLeast(0))
+    val start = if (isSynced) {
+        remember(effectivePos, lines) {
+            lines.indexOfLast { it.startMs <= effectivePos }.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        }
+    } else {
+        0
+    }
     val slice = lines.subList(start, (start + 5).coerceAtMost(lines.size))
 
     Surface(
@@ -1208,10 +1217,17 @@ private fun FullLyricsView(
             val pos by positionFlow.collectAsState()
             val effectivePos = (pos + appearance.lyricOffsetMs).coerceAtLeast(0L)
             val lines = ui.lyrics.lines
-            val activeIdx = remember(effectivePos, lines) { lines.indexOfLast { it.startMs <= effectivePos } }
+            val isSynced = remember(ui.lyrics.syncType, lines) {
+                !ui.lyrics.syncType.equals("UNSYNCED", ignoreCase = true) && lines.any { it.startMs > 0L }
+            }
+            val activeIdx = if (isSynced) {
+                remember(effectivePos, lines) { lines.indexOfLast { it.startMs <= effectivePos } }
+            } else {
+                -1
+            }
             val listState = rememberLazyListState()
-            LaunchedEffect(activeIdx) {
-                if (activeIdx >= 0) {
+            LaunchedEffect(activeIdx, isSynced) {
+                if (isSynced && activeIdx >= 0) {
                     listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
                 }
             }
@@ -1221,10 +1237,14 @@ private fun FullLyricsView(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}" }) { idx, line ->
-                    val state = when {
-                        idx < activeIdx -> -1
-                        idx == activeIdx -> 0
-                        else -> 1
+                    val state = if (!isSynced) {
+                        0
+                    } else {
+                        when {
+                            idx < activeIdx -> -1
+                            idx == activeIdx -> 0
+                            else -> 1
+                        }
                     }
                     LyricLineItem(
                         line = line,
@@ -1234,7 +1254,7 @@ private fun FullLyricsView(
                         mode = appearance.lyricMode,
                         showFurigana = appearance.lyricFurigana,
                         showRoman = appearance.lyricRoman,
-                        onClick = { if (line.startMs > 0) onSeek(line.startMs) },
+                        onClick = { if (isSynced && line.startMs > 0) onSeek(line.startMs) },
                     )
                 }
             }
@@ -1273,24 +1293,25 @@ private fun LyricLineItem(
         }
 
         if (active && line.syllables.isNotEmpty() && mode != LyricHighlightMode.Line) {
+            val chunks = remember(words, line.syllables) { sliceUtf8Syllables(words, line.syllables) }
+            val syls = line.syllables
             val annotated = buildAnnotatedString {
-                val syls = line.syllables
-                for (i in syls.indices) {
-                    val s = syls[i]
-                    val startChar = s.start.coerceIn(0, words.length)
-                    val endChar = (if (i + 1 < syls.size) syls[i + 1].start else words.length).coerceIn(startChar, words.length)
-                    if (endChar <= startChar) continue
-                    val chunk = words.substring(startChar, endChar)
-                    val sung = when (mode) {
-                        LyricHighlightMode.Fill -> effectivePos >= s.startMs
-                        LyricHighlightMode.Word -> {
-                            val endMs = s.endMs ?: syls.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
-                            effectivePos in s.startMs..endMs
+                chunks.forEach { (chunk, s) ->
+                    if (s == null) {
+                        withStyle(SpanStyle(color = Color.White)) { append(chunk) }
+                    } else {
+                        val idx = syls.indexOf(s)
+                        val sung = when (mode) {
+                            LyricHighlightMode.Fill -> effectivePos >= s.startMs
+                            LyricHighlightMode.Word -> {
+                                val endMs = s.endMs ?: syls.getOrNull(idx + 1)?.startMs ?: Long.MAX_VALUE
+                                effectivePos in s.startMs..endMs
+                            }
+                            LyricHighlightMode.Line -> true
                         }
-                        LyricHighlightMode.Line -> true
-                    }
-                    withStyle(SpanStyle(color = if (sung) Color.White else Color(0x75FFFFFF))) {
-                        append(chunk)
+                        withStyle(SpanStyle(color = if (sung) Color.White else Color(0x75FFFFFF))) {
+                            append(chunk)
+                        }
                     }
                 }
             }

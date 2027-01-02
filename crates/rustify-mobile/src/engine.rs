@@ -5,15 +5,16 @@
 
 use crate::connect::{self, ConnectHandle};
 use crate::dto::{
-    eq_config_from_parts, eq_effect_from_str, eq_effect_to_str, normalize_eq_gains,
-    proxy_mode_from_str, quality_from_str, quality_to_str, volume_level_from_str,
-    volume_level_to_str, AlbumDto, ApiResponse, ArtistDto, AudioSettingsDto, BrowseCardDto,
-    CardDto, ConnectStateDto, DeviceCodeDto, DownloadProgressDto, GenrePageDto, HomeDto,
-    LibraryDto, LoginStatusDto, LyricsDto, PlaybackExtrasDto, PlayerSnapshotDto, PlaylistDto,
-    ProfileDto, ProxyDto, RecentItemDto, SavedEqPresetDto, SearchDto, ShowPageDto, StorageInfoDto,
-    TrackDto, TrackTempoDto,
+    default_none, default_true, eq_config_from_parts, eq_effect_from_str, eq_effect_to_str,
+    normalize_eq_gains, proxy_mode_from_str, quality_from_str, quality_to_str,
+    volume_level_from_str, volume_level_to_str, AlbumDto, ApiResponse, ArtistDto, AudioSettingsDto,
+    BrowseCardDto, CardDto, ConnectStateDto, DeviceCodeDto, DownloadProgressDto, GenrePageDto,
+    HomeDto, LibraryDto, LoginStatusDto, LyricsDto, PlaybackExtrasDto, PlayerSnapshotDto,
+    PlaylistDto, ProfileDto, ProxyDto, RecentItemDto, SavedEqPresetDto, SearchDto, ShowPageDto,
+    StorageInfoDto, TrackDto, TrackTempoDto,
 };
 use crate::themes;
+use futures_util::future::join_all;
 use rustify_core::actions::{PlaylistPosition, RootlistPosition};
 use rustify_core::catalog::{self, Track};
 use rustify_core::downloads::{self, OfflineManifest, OfflinePlaylist};
@@ -30,16 +31,13 @@ use rustify_player::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn default_true() -> bool {
-    true
-}
 
 fn default_quality() -> String {
     "auto".into()
@@ -47,10 +45,6 @@ fn default_quality() -> String {
 
 fn default_volume_level() -> String {
     "normal".into()
-}
-
-fn default_effect() -> String {
-    "none".into()
 }
 
 fn default_preset() -> String {
@@ -83,7 +77,7 @@ pub(crate) struct MobileAudioPrefs {
     #[serde(default = "default_true")]
     pub eq_auto_preamp: bool,
     pub eq_preamp_db: f32,
-    #[serde(default = "default_effect")]
+    #[serde(default = "default_none")]
     pub eq_effect: String,
     #[serde(default = "default_preset")]
     pub eq_preset: String,
@@ -104,9 +98,9 @@ pub(crate) struct MobileAudioPrefs {
     pub mix_preset: String,
     #[serde(default = "default_mix_bars")]
     pub mix_bars: u8,
-    #[serde(default = "default_effect")]
+    #[serde(default = "default_none")]
     pub mix_fx: String,
-    #[serde(default = "default_effect")]
+    #[serde(default = "default_none")]
     pub mix_loop: String,
 }
 
@@ -122,7 +116,7 @@ impl Default for MobileAudioPrefs {
             eq_gains: vec![0.0; 12],
             eq_auto_preamp: true,
             eq_preamp_db: 0.0,
-            eq_effect: default_effect(),
+            eq_effect: default_none(),
             eq_preset: default_preset(),
             eq_saved: Vec::new(),
             connect_enabled: true,
@@ -135,8 +129,8 @@ impl Default for MobileAudioPrefs {
             mix_enabled: false,
             mix_preset: default_mix_preset(),
             mix_bars: default_mix_bars(),
-            mix_fx: default_effect(),
-            mix_loop: default_effect(),
+            mix_fx: default_none(),
+            mix_loop: default_none(),
         }
     }
 }
@@ -379,7 +373,7 @@ pub enum Command {
         auto_preamp: bool,
         #[serde(default)]
         preamp_db: f32,
-        #[serde(default = "default_effect")]
+        #[serde(default = "default_none")]
         effect: String,
         #[serde(default = "default_preset")]
         preset: String,
@@ -414,6 +408,8 @@ pub enum Command {
         track_uri: Option<String>,
         #[serde(default)]
         song_pace: Option<f32>,
+        #[serde(default = "default_true")]
+        persist: bool,
     },
     SetPodcastPace { pace: f32 },
     SetAbRepeat { action: String },
@@ -424,9 +420,9 @@ pub enum Command {
         preset: String,
         #[serde(default = "default_mix_bars")]
         bars: u8,
-        #[serde(default = "default_effect")]
+        #[serde(default = "default_none")]
         fx: String,
-        #[serde(default = "default_effect")]
+        #[serde(default = "default_none")]
         loop_style: String,
     },
     StorageInfo,
@@ -463,6 +459,7 @@ pub enum Command {
 }
 
 struct SignedIn {
+    session: AuthSession,
     api: ApiClient,
     sp: SpClient,
     pf: Pathfinder,
@@ -475,12 +472,14 @@ struct SignedIn {
     audio_prefs: MobileAudioPrefs,
     spectrum: Mutex<(Spectrum, Vec<f32>)>,
     download_progress: Arc<Mutex<DownloadProgressDto>>,
+    download_cancel: Arc<AtomicBool>,
 }
 
 pub struct MobileEngine {
     rt: tokio::runtime::Runtime,
     signed_in: Mutex<Option<SignedIn>>,
     on_change: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+    manifest_lock: Arc<Mutex<()>>,
 }
 
 impl MobileEngine {
@@ -498,6 +497,7 @@ impl MobileEngine {
             rt,
             signed_in: Mutex::new(None),
             on_change: RwLock::new(None),
+            manifest_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -618,7 +618,22 @@ impl MobileEngine {
         }
     }
 
-    fn activate_session(&self, session: AuthSession) -> LoginStatusDto {
+    fn activate_session(&self, session: AuthSession, skip_old_delete: bool) -> LoginStatusDto {
+        // Stop any existing session first so retiring Connect sockets never race to delete
+        // the newly registered device or keep hitting an old proxy.
+        {
+            let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(old) = guard.take() {
+                old.download_cancel.store(true, Ordering::Relaxed);
+                if skip_old_delete {
+                    old.connect.stop_without_delete();
+                } else {
+                    old.connect.stop();
+                }
+                old.player.stop();
+            }
+        }
+
         let username = session.username();
         let api = ApiClient::from_session(&session);
         let sp = SpClient::new(api.clone());
@@ -638,7 +653,6 @@ impl MobileEngine {
             "track" => RepeatMode::Track,
             _ => RepeatMode::Off,
         });
-        player.set_autoplay(prefs.autoplay);
 
         let mut audio_prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
         audio_prefs.eq_gains = audio_prefs.gains_12().to_vec();
@@ -656,26 +670,26 @@ impl MobileEngine {
         let mut restored_contexts: HashMap<String, Vec<Track>> = HashMap::new();
         if let Some(saved) = load_last_session(&mobile_last_session_path()) {
             let current_acct = username.as_deref().unwrap_or("");
-            let account_ok = saved.account.is_empty()
-                || current_acct.is_empty()
-                || saved.account.eq_ignore_ascii_case(current_acct);
+            let account_ok = !saved.account.is_empty()
+                && !current_acct.is_empty()
+                && saved.account.eq_ignore_ascii_case(current_acct);
             if account_ok {
-                let tracks: Vec<Track> = saved
+                let valid_locals: HashSet<String> = if saved
                     .tracks
-                    .into_iter()
-                    .map(TrackDto::into_track)
-                    .filter(|t| {
-                        !local_files::is_local_uri(&t.uri)
-                            || local_files::path_for_uri(&t.uri).is_some_and(|p| p.is_file())
-                    })
-                    .collect();
-                if !tracks.is_empty() {
-                    let idx = saved.index.min(tracks.len() - 1);
-                    let pos = if tracks[idx].duration_ms > 0 {
-                        saved.position_ms.min(tracks[idx].duration_ms.saturating_sub(1))
-                    } else {
-                        saved.position_ms
-                    };
+                    .iter()
+                    .any(|t| local_files::is_local_uri(&t.uri))
+                {
+                    local_files::load_registry()
+                        .into_iter()
+                        .filter(|f| f.path.is_file())
+                        .map(|f| f.uri)
+                        .collect()
+                } else {
+                    HashSet::new()
+                };
+                if let Some((tracks, idx, pos)) =
+                    filter_restored_session_tracks(&saved, &valid_locals)
+                {
                     let uri = if saved.context_uri.is_empty() {
                         tracks[idx].uri.clone()
                     } else {
@@ -701,7 +715,7 @@ impl MobileEngine {
 
         let connect = ConnectHandle::spawn(
             self.rt.handle(),
-            session,
+            session.clone(),
             api.clone(),
             sp.clone(),
             pf.clone(),
@@ -712,11 +726,8 @@ impl MobileEngine {
         );
 
         let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = guard.take() {
-            old.connect.stop();
-            old.player.stop();
-        }
         *guard = Some(SignedIn {
+            session,
             api,
             sp,
             pf,
@@ -727,12 +738,68 @@ impl MobileEngine {
             audio_prefs,
             spectrum: Mutex::new((Spectrum::default(), Vec::new())),
             download_progress: Arc::new(Mutex::new(DownloadProgressDto::default())),
+            download_cancel: Arc::new(AtomicBool::new(false)),
         });
         LoginStatusDto {
             state: "signed_in".into(),
             username,
             message: None,
         }
+    }
+
+    fn update_audio_prefs<R>(
+        &self,
+        persist: bool,
+        f: impl FnOnce(&mut MobileAudioPrefs, Option<&SignedIn>) -> R,
+    ) -> R {
+        let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+        let (prefs, result) = if let Some(s) = guard.as_mut() {
+            let mut updated = s.audio_prefs.clone();
+            let res = f(&mut updated, Some(s));
+            s.audio_prefs = updated.clone();
+            (updated, res)
+        } else {
+            let mut updated = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+            let res = f(&mut updated, None);
+            (updated, res)
+        };
+        drop(guard);
+        if persist {
+            save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+        }
+        result
+    }
+
+    fn dispatch_transport(
+        &self,
+        on_remote: impl FnOnce(&ConnectHandle, &str, &rustify_player::PlayerState) -> Result<(), String>,
+        on_local: impl FnOnce(&Player),
+    ) -> Result<Value, String> {
+        {
+            let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+            let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+            let local = s.player.snapshot();
+            if let Some(target) = s.connect.active_remote_id(&local) {
+                on_remote(&s.connect, &target, &local)?;
+            } else {
+                on_local(&s.player);
+            }
+        }
+        to_val(self.snapshot())
+    }
+
+    fn load_local_files_response(&self) -> Result<Value, String> {
+        let entries = local_files::load_registry();
+        let paths: HashMap<String, String> = entries
+            .iter()
+            .map(|f| (f.uri.clone(), f.path.to_string_lossy().into_owned()))
+            .collect();
+        // Build Track metadata directly without probing embedded cover art synchronously on disk;
+        // Android's LocalAudioArtFetcher resolves covers lazily via MediaStore / MediaMetadataRetriever.
+        let tracks: Vec<Track> = entries.iter().map(local_file_as_light_track).collect();
+        self.cache_context("rustify:local", &tracks);
+        let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
+        Ok(json!({ "tracks": dtos, "paths": paths }))
     }
 
     fn require_clients(&self) -> Result<(ApiClient, SpClient, Pathfinder, Option<String>), String> {
@@ -794,7 +861,7 @@ impl MobileEngine {
                     });
                 }
                 match self.run_async(AuthSession::from_default()) {
-                    Ok(session) => to_val(self.activate_session(session)),
+                    Ok(session) => to_val(self.activate_session(session, false)),
                     Err(e) => to_val(LoginStatusDto {
                         state: "signed_out".into(),
                         username: None,
@@ -846,18 +913,21 @@ impl MobileEngine {
                         // add Android Keystore AES-GCM hook in rustify-core::login before public distribution.
                         login::save_stored_session(&stored).map_err(|e| e.to_string())?;
                         let session = self.run_async(AuthSession::from_default())?;
-                        to_val(self.activate_session(session))
+                        to_val(self.activate_session(session, false))
                     }
                 }
             }
             Command::Logout => {
                 let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(old) = guard.take() {
+                    old.download_cancel.store(true, Ordering::Relaxed);
                     old.connect.stop();
                     old.player.stop();
                 }
                 drop(guard);
                 let _ = login::logout();
+                let _ = std::fs::remove_file(mobile_last_session_path());
+                let _ = std::fs::remove_file(mobile_search_history_path());
                 to_val(LoginStatusDto {
                     state: "signed_out".into(),
                     username: None,
@@ -994,6 +1064,10 @@ impl MobileEngine {
                         hist.hidden.push(u);
                     }
                 }
+                if hist.hidden.len() > 200 {
+                    let drop_n = hist.hidden.len() - 200;
+                    hist.hidden.drain(0..drop_n);
+                }
                 hist.items.clear();
                 save_search_history(&path, &hist);
                 Ok(json!({ "cleared": true }))
@@ -1080,6 +1154,9 @@ impl MobileEngine {
                 to_val(LyricsDto::from_with_readings(&data, &computed, want_furi, want_roman))
             }
             Command::TrackTempo { track_uri } => {
+                if local_files::is_local_uri(&track_uri) {
+                    return to_val(TrackTempoDto::from_tempo(track_uri, &Default::default()));
+                }
                 let (_, sp, _, _) = self.require_clients()?;
                 let map = self.run_async(sp.tempos(std::slice::from_ref(&track_uri)))?;
                 let tempo = map.get(&track_uri).cloned().unwrap_or_default();
@@ -1094,9 +1171,22 @@ impl MobileEngine {
                 to_val(TrackTempoDto::from_tempo(track_uri, &tempo))
             }
             Command::CheckSaved { uris } => {
-                let (api, _, _, _) = self.require_clients()?;
-                let rows = self.run_async(actions::are_in_library(&api, &uris))?;
-                let map: HashMap<String, bool> = rows.into_iter().collect();
+                let mut map: HashMap<String, bool> = HashMap::new();
+                let mut remote_uris: Vec<String> = Vec::new();
+                for u in uris {
+                    if local_files::is_local_uri(&u) {
+                        map.insert(u, false);
+                    } else {
+                        remote_uris.push(u);
+                    }
+                }
+                if !remote_uris.is_empty() {
+                    let (api, _, _, _) = self.require_clients()?;
+                    let rows = self.run_async(actions::are_in_library(&api, &remote_uris))?;
+                    for (k, v) in rows {
+                        map.insert(k, v);
+                    }
+                }
                 to_val(map)
             }
             Command::SetLiked { track_uri, liked } => {
@@ -1160,37 +1250,36 @@ impl MobileEngine {
                 Ok(json!({ "uri": playlist_uri }))
             }
             Command::PlayContext { label, uri, tracks, start } => {
-                // Prefer the full cached tracks in Rust to avoid large JNI copies and keep all artist URIs,
-                // except for local files where Kotlin supplies filtered slices and Android MediaStore art URIs.
+                // Honor explicit track lists from Kotlin (sorted playlists/albums, filtered Local Files,
+                // Android MediaStore art URIs) while backfilling artist URIs/art from Rust's cache.
                 let cached = {
                     let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                     guard.as_ref().and_then(|s| s.contexts.get(&uri).cloned())
                 };
                 let incoming: Vec<Track> = tracks.into_iter().map(TrackDto::into_track).collect();
-                let resolved_tracks = if uri == "rustify:local" && !incoming.is_empty() {
-                    incoming
-                } else {
-                    match cached {
-                        Some(mut list) if !list.is_empty() => {
-                            if !incoming.is_empty() {
-                                let incoming_art: HashMap<&str, &rustify_core::catalog::ImageSet> =
-                                    incoming
-                                        .iter()
-                                        .filter(|t| !t.art.sources.is_empty())
-                                        .map(|t| (t.uri.as_str(), &t.art))
-                                        .collect();
-                                for t in &mut list {
-                                    if t.art.sources.is_empty() {
-                                        if let Some(art) = incoming_art.get(t.uri.as_str()) {
-                                            t.art = (*art).clone();
-                                        }
+                let resolved_tracks = if !incoming.is_empty() {
+                    if let Some(list) = cached {
+                        let by_uri: HashMap<&str, &Track> =
+                            list.iter().map(|t| (t.uri.as_str(), t)).collect();
+                        incoming
+                            .into_iter()
+                            .map(|mut t| {
+                                if let Some(orig) = by_uri.get(t.uri.as_str()) {
+                                    if t.artists.len() < orig.artists.len() {
+                                        t.artists = orig.artists.clone();
+                                    }
+                                    if t.art.sources.is_empty() && !orig.art.sources.is_empty() {
+                                        t.art = orig.art.clone();
                                     }
                                 }
-                            }
-                            list
-                        }
-                        _ => incoming,
+                                t
+                            })
+                            .collect()
+                    } else {
+                        incoming
                     }
+                } else {
+                    cached.unwrap_or_default()
                 };
                 if resolved_tracks.is_empty() {
                     return Err("no tracks available for context".into());
@@ -1198,109 +1287,36 @@ impl MobileEngine {
                 self.cache_context(&uri, &resolved_tracks);
                 let player = self.require_player()?;
                 player.play_context(label, uri, resolved_tracks, start);
-                self.persist_current_session();
                 to_val(self.snapshot())
             }
             Command::PlayTrack { track } => {
                 let player = self.require_player()?;
                 player.play_track(track.into_track());
-                self.persist_current_session();
                 to_val(self.snapshot())
             }
-            Command::TogglePause => {
-                let remote = {
-                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                    let local = s.player.snapshot();
-                    if let Some(target) = s.connect.active_remote_id(&local) {
-                        let is_paused = s
-                            .connect
-                            .remote_snapshot(&local)
-                            .is_some_and(|r| r.paused);
-                        s.connect.set_paused(&target, !is_paused)?;
-                        true
-                    } else {
-                        s.player.toggle_pause();
-                        false
-                    }
-                };
-                if !remote {
-                    self.persist_current_session();
-                }
-                to_val(self.snapshot())
-            }
-            Command::SetPaused { paused } => {
-                let remote = {
-                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                    let local = s.player.snapshot();
-                    if let Some(target) = s.connect.active_remote_id(&local) {
-                        s.connect.set_paused(&target, paused)?;
-                        true
-                    } else {
-                        s.player.send(PlayerCommand::SetPaused(paused));
-                        false
-                    }
-                };
-                if !remote {
-                    self.persist_current_session();
-                }
-                to_val(self.snapshot())
-            }
-            Command::Next => {
-                let remote = {
-                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                    let local = s.player.snapshot();
-                    if let Some(target) = s.connect.active_remote_id(&local) {
-                        s.connect.skip(&target, 1)?;
-                        true
-                    } else {
-                        s.player.next();
-                        false
-                    }
-                };
-                if !remote {
-                    self.persist_current_session();
-                }
-                to_val(self.snapshot())
-            }
-            Command::Previous => {
-                let remote = {
-                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                    let local = s.player.snapshot();
-                    if let Some(target) = s.connect.active_remote_id(&local) {
-                        s.connect.skip(&target, -1)?;
-                        true
-                    } else {
-                        s.player.previous();
-                        false
-                    }
-                };
-                if !remote {
-                    self.persist_current_session();
-                }
-                to_val(self.snapshot())
-            }
-            Command::SeekMs { position_ms } => {
-                let remote = {
-                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                    let local = s.player.snapshot();
-                    if let Some(target) = s.connect.active_remote_id(&local) {
-                        s.connect.seek(&target, position_ms)?;
-                        true
-                    } else {
-                        s.player.seek_ms(position_ms);
-                        false
-                    }
-                };
-                if !remote {
-                    self.persist_current_session();
-                }
-                to_val(self.snapshot())
-            }
+            Command::TogglePause => self.dispatch_transport(
+                |connect, target, local| {
+                    let is_paused = connect.remote_snapshot(local).is_some_and(|r| r.paused);
+                    connect.set_paused(target, !is_paused)
+                },
+                |player| player.toggle_pause(),
+            ),
+            Command::SetPaused { paused } => self.dispatch_transport(
+                |connect, target, _| connect.set_paused(target, paused),
+                |player| player.send(PlayerCommand::SetPaused(paused)),
+            ),
+            Command::Next => self.dispatch_transport(
+                |connect, target, _| connect.skip(target, 1),
+                |player| player.next(),
+            ),
+            Command::Previous => self.dispatch_transport(
+                |connect, target, _| connect.skip(target, -1),
+                |player| player.previous(),
+            ),
+            Command::SeekMs { position_ms } => self.dispatch_transport(
+                |connect, target, _| connect.seek(target, position_ms),
+                |player| player.seek_ms(position_ms),
+            ),
             Command::SetVolume { volume } => {
                 let clamped = volume.clamp(0.0, 1.0);
                 let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
@@ -1419,10 +1435,10 @@ impl MobileEngine {
                 self.require_player()?.send(PlayerCommand::ClearQueue);
                 to_val(self.snapshot())
             }
-            Command::Stop => {
-                self.require_player()?.stop();
-                to_val(self.snapshot())
-            }
+            Command::Stop => self.dispatch_transport(
+                |connect, target, _| connect.set_paused(target, true),
+                |player| player.stop(),
+            ),
             Command::AudioSettings => {
                 let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                 let dto = match guard.as_ref() {
@@ -1469,31 +1485,7 @@ impl MobileEngine {
                 if clean.is_empty() || clean.chars().count() > 24 || clean.chars().any(char::is_control) {
                     return Err("Enter a preset name of 1–24 characters".into());
                 }
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    let entry = SavedEqPresetDto {
-                        name: clean.to_string(),
-                        pro: s.audio_prefs.eq_pro,
-                        gains: s.audio_prefs.gains_12(),
-                        auto_preamp: s.audio_prefs.eq_auto_preamp,
-                        preamp_db: s.audio_prefs.eq_preamp_db,
-                        effect: s.audio_prefs.eq_effect.clone(),
-                    };
-                    if let Some(slot) = s
-                        .audio_prefs
-                        .eq_saved
-                        .iter_mut()
-                        .find(|p| p.name.eq_ignore_ascii_case(clean))
-                    {
-                        *slot = entry;
-                    } else {
-                        s.audio_prefs.eq_saved.push(entry);
-                    }
-                    s.audio_prefs.eq_preset = clean.to_string();
-                    let live = s.player.equalizer().preamp_db();
-                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live)))
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(true, |p, s| {
                     let entry = SavedEqPresetDto {
                         name: clean.to_string(),
                         pro: p.eq_pro,
@@ -1508,92 +1500,52 @@ impl MobileEngine {
                         p.eq_saved.push(entry);
                     }
                     p.eq_preset = clean.to_string();
-                    let dto = p.to_dto(None);
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    p.to_dto(s.map(|x| x.player.equalizer().preamp_db()))
+                });
                 to_val(dto)
             }
             Command::DeleteEqPreset { name } => {
                 let clean = name.trim();
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs
-                        .eq_saved
-                        .retain(|p| !p.name.eq_ignore_ascii_case(clean));
-                    if s.audio_prefs.eq_preset.eq_ignore_ascii_case(clean) {
-                        s.audio_prefs.eq_preset = "Custom".into();
-                    }
-                    let live = s.player.equalizer().preamp_db();
-                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live)))
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(true, |p, s| {
                     p.eq_saved.retain(|x| !x.name.eq_ignore_ascii_case(clean));
                     if p.eq_preset.eq_ignore_ascii_case(clean) {
                         p.eq_preset = "Custom".into();
                     }
-                    let dto = p.to_dto(None);
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    p.to_dto(s.map(|x| x.player.equalizer().preamp_db()))
+                });
                 to_val(dto)
             }
             Command::SetAudioQuality { quality } => {
                 let q = quality_from_str(&quality)
                     .ok_or_else(|| format!("unknown audio quality: {quality}"))?;
                 spclient::set_audio_quality(q);
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let prefs = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.quality = quality_to_str(q).into();
-                    s.player.reload_audio();
-                    s.audio_prefs.clone()
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                self.update_audio_prefs(true, |p, s| {
                     p.quality = quality_to_str(q).into();
-                    p
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    if let Some(x) = s {
+                        x.player.reload_audio();
+                    }
+                });
                 Ok(json!({ "quality": quality_to_str(q) }))
             }
             Command::SetDownloadQuality { quality } => {
                 let q = quality_from_str(&quality)
                     .ok_or_else(|| format!("unknown download quality: {quality}"))?;
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let prefs = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.download_quality = quality_to_str(q).into();
-                    s.audio_prefs.clone()
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                self.update_audio_prefs(true, |p, _| {
                     p.download_quality = quality_to_str(q).into();
-                    p
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                });
                 Ok(json!({ "download_quality": quality_to_str(q) }))
             }
             Command::SetNormalize { enabled, level } => {
                 let lvl = volume_level_from_str(&level)
                     .ok_or_else(|| format!("unknown volume level: {level}"))?;
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let dto = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.normalize = enabled;
-                    s.audio_prefs.volume_level = volume_level_to_str(lvl).into();
-                    s.player.normalize(s.audio_prefs.normalize_option());
-                    let prefs = s.audio_prefs.clone();
-                    let dto = s.audio_prefs.to_dto(Some(s.player.equalizer().preamp_db()));
-                    drop(guard);
-                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
-                    dto
-                } else {
-                    let mut prefs = load_mobile_audio_prefs(&mobile_audio_prefs_path());
-                    prefs.normalize = enabled;
-                    prefs.volume_level = volume_level_to_str(lvl).into();
-                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
-                    prefs.to_dto(None)
-                };
+                let dto = self.update_audio_prefs(true, |p, s| {
+                    p.normalize = enabled;
+                    p.volume_level = volume_level_to_str(lvl).into();
+                    if let Some(x) = s {
+                        x.player.normalize(p.normalize_option());
+                    }
+                    p.to_dto(s.map(|x| x.player.equalizer().preamp_db()))
+                });
                 to_val(dto)
             }
             Command::SetEqualizer {
@@ -1613,20 +1565,7 @@ impl MobileEngine {
                 } else {
                     0.0
                 };
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.eq_enabled = enabled;
-                    s.audio_prefs.eq_pro = pro;
-                    s.audio_prefs.eq_gains = clamped.to_vec();
-                    s.audio_prefs.eq_auto_preamp = auto_preamp;
-                    s.audio_prefs.eq_preamp_db = clean_preamp;
-                    s.audio_prefs.eq_effect = eq_effect_to_str(parsed_effect).into();
-                    s.audio_prefs.eq_preset = preset;
-                    s.player.equalizer().configure(s.audio_prefs.to_eq_config());
-                    let live_preamp = s.player.equalizer().preamp_db();
-                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live_preamp)))
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(persist, |p, s| {
                     p.eq_enabled = enabled;
                     p.eq_pro = pro;
                     p.eq_gains = clamped.to_vec();
@@ -1634,13 +1573,11 @@ impl MobileEngine {
                     p.eq_preamp_db = clean_preamp;
                     p.eq_effect = eq_effect_to_str(parsed_effect).into();
                     p.eq_preset = preset;
-                    let dto = p.to_dto(None);
-                    (p, dto)
-                };
-                drop(guard);
-                if persist {
-                    save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
-                }
+                    if let Some(x) = s {
+                        x.player.equalizer().configure(p.to_eq_config());
+                    }
+                    p.to_dto(s.map(|x| x.player.equalizer().preamp_db()))
+                });
                 to_val(dto)
             }
             Command::PlaybackExtras => {
@@ -1655,92 +1592,71 @@ impl MobileEngine {
                 to_val(dto)
             }
             Command::SetPlaybackToggles { smart_shuffle, auto_advance, autoplay } => {
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.smart_shuffle = smart_shuffle;
-                    s.audio_prefs.auto_advance = auto_advance;
-                    s.audio_prefs.autoplay = autoplay;
-                    s.player.set_smart_shuffle(smart_shuffle);
-                    s.player.set_auto_advance(auto_advance);
-                    s.player.set_autoplay(autoplay);
-                    let dto = build_playback_extras(&s.audio_prefs, &s.player.snapshot());
-                    (s.audio_prefs.clone(), dto)
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(true, |p, s| {
                     p.smart_shuffle = smart_shuffle;
                     p.auto_advance = auto_advance;
                     p.autoplay = autoplay;
-                    let dto = build_playback_extras(&p, &rustify_player::PlayerState::default());
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    if let Some(x) = s {
+                        x.player.set_smart_shuffle(smart_shuffle);
+                        x.player.set_auto_advance(auto_advance);
+                        x.player.set_autoplay(autoplay);
+                        build_playback_extras(p, &x.player.snapshot())
+                    } else {
+                        build_playback_extras(p, &rustify_player::PlayerState::default())
+                    }
+                });
                 to_val(dto)
             }
             Command::SetTranspose { all, track_uri, song_semitones } => {
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.transpose.all = all.clamp(-MAX_TRANSPOSE, MAX_TRANSPOSE);
-                    if let (Some(uri), Some(semi)) = (track_uri.as_deref(), song_semitones) {
-                        s.audio_prefs
-                            .transpose
-                            .set(uri, semi.clamp(-MAX_TRANSPOSE, MAX_TRANSPOSE));
-                    }
-                    s.player.set_transpose(s.audio_prefs.transpose.clone());
-                    let dto = build_playback_extras(&s.audio_prefs, &s.player.snapshot());
-                    (s.audio_prefs.clone(), dto)
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(true, |p, s| {
                     p.transpose.all = all.clamp(-MAX_TRANSPOSE, MAX_TRANSPOSE);
-                    let dto = build_playback_extras(&p, &rustify_player::PlayerState::default());
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    if let (Some(uri), Some(semi)) = (track_uri.as_deref(), song_semitones) {
+                        p.transpose.set(uri, semi.clamp(-MAX_TRANSPOSE, MAX_TRANSPOSE));
+                    }
+                    if let Some(x) = s {
+                        x.player.set_transpose(p.transpose.clone());
+                        build_playback_extras(p, &x.player.snapshot())
+                    } else {
+                        build_playback_extras(p, &rustify_player::PlayerState::default())
+                    }
+                });
                 to_val(dto)
             }
-            Command::SetTempo { unit, all, all_bpm, clear_all_bpm, vinyl, track_uri, song_pace } => {
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    let cur_uri = s.player.snapshot().now_playing.as_ref().map(|t| t.uri.clone());
-                    let own_bpm = cur_uri
-                        .as_deref()
-                        .and_then(|u| s.audio_prefs.paces.bpms.get(u).copied());
+            Command::SetTempo { unit, all, all_bpm, clear_all_bpm, vinyl, track_uri, song_pace, persist } => {
+                let dto = self.update_audio_prefs(persist, |p, s| {
+                    let cur_uri = s.and_then(|x| {
+                        x.player.snapshot().now_playing.as_ref().map(|t| t.uri.clone())
+                    });
+                    let own_bpm = cur_uri.as_deref().and_then(|u| p.paces.bpms.get(u).copied());
                     if let Some(u) = unit.as_deref() {
                         let target = if u.eq_ignore_ascii_case("percent") {
                             TempoUnit::Percent
                         } else {
                             TempoUnit::Bpm
                         };
-                        s.audio_prefs.paces.switch_unit(target, own_bpm);
+                        p.paces.switch_unit(target, own_bpm);
                     }
                     if let Some(a) = all {
-                        s.audio_prefs.paces.all = a.clamp(0.5, 1.5);
+                        p.paces.all = a.clamp(0.5, 1.5);
                     }
                     if clear_all_bpm {
-                        s.audio_prefs.paces.all_bpm = None;
+                        p.paces.all_bpm = None;
                     } else if let Some(b) = all_bpm {
-                        s.audio_prefs.paces.all_bpm = Some(b.clamp(40.0, 240.0));
+                        p.paces.all_bpm = Some(b.clamp(40.0, 240.0));
                     }
-                    if let Some(v) = vinyl {
-                        s.audio_prefs.paces.vinyl = v;
-                    }
-                    if let (Some(uri), Some(pace)) = (track_uri.as_deref(), song_pace) {
-                        s.audio_prefs.paces.set(uri, pace);
-                    }
-                    s.player.set_paces(s.audio_prefs.paces.clone());
-                    let dto = build_playback_extras(&s.audio_prefs, &s.player.snapshot());
-                    (s.audio_prefs.clone(), dto)
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
                     if let Some(v) = vinyl {
                         p.paces.vinyl = v;
                     }
-                    let dto = build_playback_extras(&p, &rustify_player::PlayerState::default());
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    if let (Some(uri), Some(pace)) = (track_uri.as_deref(), song_pace) {
+                        p.paces.set(uri, pace);
+                    }
+                    if let Some(x) = s {
+                        x.player.set_paces(p.paces.clone());
+                        build_playback_extras(p, &x.player.snapshot())
+                    } else {
+                        build_playback_extras(p, &rustify_player::PlayerState::default())
+                    }
+                });
                 to_val(dto)
             }
             Command::SetPodcastPace { pace } => {
@@ -1751,11 +1667,7 @@ impl MobileEngine {
             Command::SetAbRepeat { action } => {
                 let player = self.require_player()?;
                 let gen = player.snapshot().playback_generation;
-                let act = match action.as_str() {
-                    "set_a" => AbRepeatAction::SetStart,
-                    "set_b" => AbRepeatAction::SetEnd,
-                    _ => AbRepeatAction::Clear,
-                };
+                let act = parse_ab_repeat_action(&action);
                 player.send(PlayerCommand::SetAbRepeat { generation: gen, action: act });
                 to_val(self.snapshot())
             }
@@ -1781,54 +1693,78 @@ impl MobileEngine {
                 };
                 save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
 
-                if !enabled {
+                let is_auto = preset.trim().eq_ignore_ascii_case("auto");
+                let chosen = (!is_auto).then(|| build_mix_transition(&preset, bars, &fx, &loop_style));
+                let is_no_transition = chosen.as_ref().is_some_and(|t| t.preset == Some(Preset::NoTransition));
+                if !enabled || is_no_transition {
                     player.send(PlayerCommand::SetMix {
                         context_uri: target_ctx,
                         blends: HashMap::new(),
                     });
                 } else {
-                    let is_auto = preset.trim().eq_ignore_ascii_case("auto");
-                    let chosen = (!is_auto).then(|| build_mix_transition(&preset, bars, &fx, &loop_style));
                     let mut pairs: Vec<(Track, Track)> = Vec::new();
+                    // Plan active track + upcoming queue order first (works mid-playlist and on Shuffle).
+                    let mut seq: Vec<Track> = Vec::new();
                     if let Some(cur) = snap.now_playing.clone() {
-                        if let Some(next) = snap.upcoming.first() {
-                            pairs.push((cur, next.track.clone()));
+                        seq.push(cur);
+                    }
+                    for up in snap.upcoming.iter().take(12) {
+                        seq.push(up.track.clone());
+                    }
+                    for win in seq.windows(2) {
+                        if !pairs.iter().any(|(a, b)| a.uri == win[0].uri && b.uri == win[1].uri) {
+                            pairs.push((win[0].clone(), win[1].clone()));
                         }
                     }
-                    for win in tracks.windows(2).take(12) {
-                        if !pairs
-                            .iter()
-                            .any(|(a, b)| a.uri == win[0].uri && b.uri == win[1].uri)
-                        {
-                            pairs.push((win[0].clone(), win[1].clone()));
+                    // Fill remaining slots from context starting at the current track index.
+                    if pairs.len() < 12 && tracks.len() >= 2 {
+                        let start_idx = snap
+                            .now_playing
+                            .as_ref()
+                            .and_then(|c| tracks.iter().position(|t| t.uri == c.uri))
+                            .unwrap_or(0);
+                        for win in tracks[start_idx..].windows(2) {
+                            if pairs.len() >= 12 {
+                                break;
+                            }
+                            if !pairs.iter().any(|(a, b)| a.uri == win[0].uri && b.uri == win[1].uri) {
+                                pairs.push((win[0].clone(), win[1].clone()));
+                            }
                         }
                     }
                     let blends = self.rt.block_on(async {
                         let mut uris: Vec<String> = Vec::new();
                         for (a, b) in &pairs {
-                            if !uris.contains(&a.uri) {
-                                uris.push(a.uri.clone());
-                            }
-                            if !uris.contains(&b.uri) {
-                                uris.push(b.uri.clone());
-                            }
-                        }
-                        let tempos = tokio::time::timeout(
-                            Duration::from_secs(10),
-                            sp.tempos(&uris),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
-                        let mut grids = HashMap::new();
-                        for uri in uris.iter().take(6) {
-                            if let Ok(Ok(g)) =
-                                tokio::time::timeout(Duration::from_secs(6), sp.grid(uri)).await
-                            {
-                                grids.insert(uri.clone(), g);
+                            for u in [&a.uri, &b.uri] {
+                                if !local_files::is_local_uri(u) && !uris.contains(u) {
+                                    uris.push(u.clone());
+                                }
                             }
                         }
+                        let (tempos, grids) = if uris.is_empty() {
+                            (HashMap::new(), HashMap::new())
+                        } else {
+                            let tempos_fut = tokio::time::timeout(Duration::from_secs(10), sp.tempos(&uris));
+                            let grids_fut = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                join_all(uris.iter().take(6).map(|u| {
+                                    let sp_c = sp.clone();
+                                    let u_c = u.clone();
+                                    async move { (u_c.clone(), sp_c.grid(&u_c).await.ok()) }
+                                })),
+                            );
+                            let (t_res, g_res) = tokio::join!(tempos_fut, grids_fut);
+                            let t_map = t_res.ok().and_then(Result::ok).unwrap_or_default();
+                            let mut g_map = HashMap::new();
+                            if let Ok(rows) = g_res {
+                                for (u, maybe_g) in rows {
+                                    if let Some(g) = maybe_g {
+                                        g_map.insert(u, g);
+                                    }
+                                }
+                            }
+                            (t_map, g_map)
+                        };
                         let mut out = HashMap::new();
                         for (a, b) in &pairs {
                             let sa = Song {
@@ -1894,13 +1830,14 @@ impl MobileEngine {
             }
             Command::DownloadContext { uri, title, kind } => {
                 let (api, sp, pf, viewer) = self.require_clients()?;
-                let (progress, dl_quality) = {
+                let (progress, dl_quality, cancel) = {
                     let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                     let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
                     (
                         s.download_progress.clone(),
                         quality_from_str(&s.audio_prefs.download_quality)
                             .unwrap_or(spclient::AudioQuality::Auto),
+                        s.download_cancel.clone(),
                     )
                 };
                 {
@@ -1919,6 +1856,7 @@ impl MobileEngine {
                 }
                 let prog_bg = progress.clone();
                 let uri_bg = uri.clone();
+                let manifest_lock = self.manifest_lock.clone();
                 self.rt.spawn(async move {
                     let res = async {
                         let snapshot = if kind == "album" || uri_bg.starts_with("spotify:album:") {
@@ -1952,6 +1890,11 @@ impl MobileEngine {
                         let mut failed = 0usize;
                         let mut last_err: Option<rustify_core::SpotifyError> = None;
                         for t_uri in &uris {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(rustify_core::SpotifyError::Io(std::io::Error::other(
+                                    "Download cancelled",
+                                )));
+                            }
                             let track_res = if cache.is_pinned(t_uri) {
                                 Ok(())
                             } else if let Some((fmt, data)) = cache.get_for_download(t_uri, dl_quality)
@@ -1975,10 +1918,11 @@ impl MobileEngine {
                             let mut p = prog_bg.lock().unwrap_or_else(|e| e.into_inner());
                             p.done = saved + failed;
                         }
-                        let mut manifest = OfflineManifest::load_default();
+                        let _mguard = manifest_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut manifest = OfflineManifest::try_load(&OfflineManifest::default_path())?;
                         if saved == 0 && !uris.is_empty() {
                             // Prune any orphaned pins not belonging to existing saved manifests.
-                            let keep: std::collections::HashSet<String> = manifest
+                            let keep: HashSet<String> = manifest
                                 .playlists
                                 .values()
                                 .flat_map(|pl| pl.download_uris())
@@ -2021,7 +1965,9 @@ impl MobileEngine {
             }
             Command::RemoveDownload { uri } => {
                 let cache = AudioCache::default_dir();
-                let mut manifest = OfflineManifest::load_default();
+                let _mguard = self.manifest_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut manifest = OfflineManifest::try_load(&OfflineManifest::default_path())
+                    .map_err(|e| e.to_string())?;
                 manifest
                     .remove_and_save(&uri, &cache, &OfflineManifest::default_path())
                     .map_err(|e| e.to_string())?;
@@ -2068,17 +2014,7 @@ impl MobileEngine {
                     "file_name": out_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                 }))
             }
-            Command::LocalFiles => {
-                let entries = local_files::load_registry();
-                let paths: HashMap<String, String> = entries
-                    .iter()
-                    .map(|f| (f.uri.clone(), f.path.to_string_lossy().into_owned()))
-                    .collect();
-                let tracks: Vec<Track> = entries.iter().map(local_files::LocalFile::as_track).collect();
-                self.cache_context("rustify:local", &tracks);
-                let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
-                Ok(json!({ "tracks": dtos, "paths": paths }))
-            }
+            Command::LocalFiles => self.load_local_files_response(),
             Command::ScanLocalFiles { folders } => {
                 let scan_paths: Vec<PathBuf> = folders
                     .into_iter()
@@ -2088,15 +2024,7 @@ impl MobileEngine {
                 if !scan_paths.is_empty() {
                     let _ = local_files::scan_and_register(&scan_paths);
                 }
-                let entries = local_files::load_registry();
-                let paths: HashMap<String, String> = entries
-                    .iter()
-                    .map(|f| (f.uri.clone(), f.path.to_string_lossy().into_owned()))
-                    .collect();
-                let tracks: Vec<Track> = entries.iter().map(local_files::LocalFile::as_track).collect();
-                self.cache_context("rustify:local", &tracks);
-                let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
-                Ok(json!({ "tracks": dtos, "paths": paths }))
+                self.load_local_files_response()
             }
             Command::ProxySettings => to_val(ProxyDto::from(&proxy::current())),
             Command::SetProxy { mode, host, port, username, password } => {
@@ -2108,16 +2036,17 @@ impl MobileEngine {
                     password,
                 };
                 proxy::set(settings.clone()).map_err(|e| e.to_string())?;
-                // Rebuild active HTTP clients, Player loader, and Connect socket so traffic never bypasses the new proxy.
-                let was_signed_in = self
+                // Rebuild active HTTP clients, Player loader, and Connect socket using the in-memory
+                // session so traffic never silently stays on the old direct/proxied clients.
+                self.persist_current_session();
+                let existing_session = self
                     .signed_in
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .is_some();
-                if was_signed_in {
-                    if let Ok(session) = self.run_async(AuthSession::from_default()) {
-                        self.activate_session(session);
-                    }
+                    .as_ref()
+                    .map(|s| s.session.clone());
+                if let Some(session) = existing_session {
+                    self.activate_session(session, true);
                 }
                 to_val(ProxyDto::from(&settings))
             }
@@ -2141,29 +2070,24 @@ impl MobileEngine {
                 to_val(dto)
             }
             Command::SetConnect { enabled, private_session } => {
-                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
-                let (prefs, dto) = if let Some(s) = guard.as_mut() {
-                    s.audio_prefs.connect_enabled = enabled;
-                    s.audio_prefs.private_session = private_session;
-                    s.connect.set_options(enabled, private_session);
-                    (s.audio_prefs.clone(), s.connect.snapshot())
-                } else {
-                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                let dto = self.update_audio_prefs(true, |p, s| {
                     p.connect_enabled = enabled;
                     p.private_session = private_session;
-                    let dto = ConnectStateDto {
-                        enabled,
-                        private_session,
-                        connected: false,
-                        status: if enabled { "Signed out".into() } else { "Off".into() },
-                        local_device_id: user_data::stable_device_id(),
-                        active_device_id: String::new(),
-                        devices: Vec::new(),
-                    };
-                    (p, dto)
-                };
-                drop(guard);
-                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                    if let Some(x) = s {
+                        x.connect.set_options(enabled, private_session);
+                        x.connect.snapshot()
+                    } else {
+                        ConnectStateDto {
+                            enabled,
+                            private_session,
+                            connected: false,
+                            status: if enabled { "Signed out".into() } else { "Off".into() },
+                            local_device_id: user_data::stable_device_id(),
+                            active_device_id: String::new(),
+                            devices: Vec::new(),
+                        }
+                    }
+                });
                 to_val(dto)
             }
             Command::RefreshDevices => {
@@ -2274,6 +2198,76 @@ fn build_playback_extras(p: &MobileAudioPrefs, snap: &rustify_player::PlayerStat
     }
 }
 
+pub(crate) fn parse_ab_repeat_action(action: &str) -> AbRepeatAction {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "a" | "set_a" => AbRepeatAction::SetStart,
+        "b" | "set_b" => AbRepeatAction::SetEnd,
+        _ => AbRepeatAction::Clear,
+    }
+}
+
+pub(crate) fn filter_restored_session_tracks(
+    saved: &MobileLastSession,
+    valid_local_uris: &HashSet<String>,
+) -> Option<(Vec<Track>, usize, u64)> {
+    let target_uri = saved.tracks.get(saved.index).map(|t| t.uri.as_str());
+    let tracks: Vec<Track> = saved
+        .tracks
+        .iter()
+        .cloned()
+        .map(TrackDto::into_track)
+        .filter(|t| !local_files::is_local_uri(&t.uri) || valid_local_uris.contains(&t.uri))
+        .collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    let matched_idx = target_uri.and_then(|u| tracks.iter().position(|t| t.uri == u));
+    let (idx, raw_pos) = match matched_idx {
+        Some(i) => (i, saved.position_ms),
+        None => (saved.index.min(tracks.len() - 1), 0),
+    };
+    let pos = if tracks[idx].duration_ms > 0 {
+        raw_pos.min(tracks[idx].duration_ms.saturating_sub(1))
+    } else {
+        raw_pos
+    };
+    Some((tracks, idx, pos))
+}
+
+fn local_file_as_light_track(f: &local_files::LocalFile) -> Track {
+    let artists = if f.artist.is_empty() {
+        Vec::new()
+    } else {
+        vec![rustify_core::catalog::ArtistRef {
+            uri: String::new(),
+            name: f.artist.clone(),
+        }]
+    };
+    Track {
+        uri: f.uri.clone(),
+        title: f.title.clone(),
+        artists,
+        artist_names: if f.artist.is_empty() {
+            "Unknown artist".into()
+        } else {
+            f.artist.clone()
+        },
+        album: if f.album.is_empty() {
+            None
+        } else {
+            Some(rustify_core::catalog::AlbumRef {
+                uri: String::new(),
+                name: f.album.clone(),
+            })
+        },
+        duration_ms: f.duration_ms,
+        art: Default::default(),
+        color: None,
+        playable: f.playable,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn build_mix_transition(preset: &str, bars: u8, fx: &str, loop_style: &str) -> Transition {
     let p = match preset.trim().to_ascii_lowercase().as_str() {
         "fade" => Preset::Fade,
@@ -2284,7 +2278,7 @@ pub(crate) fn build_mix_transition(preset: &str, bars: u8, fx: &str, loop_style:
         "dissolve" => Preset::Dissolve,
         "surge" => Preset::Surge,
         "afterglow" => Preset::Afterglow,
-        "none" | "no_transition" => Preset::NoTransition,
+        "none" | "no_transition" | "no transition" => Preset::NoTransition,
         _ => Preset::Blend,
     };
     let mut t = p.transition();

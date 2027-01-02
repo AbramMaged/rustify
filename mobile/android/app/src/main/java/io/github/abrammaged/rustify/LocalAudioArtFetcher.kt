@@ -63,15 +63,22 @@ object LocalAudioArt {
                     val path = cursor.getString(dataCol) ?: continue
                     val id = cursor.getLong(idCol)
                     val albumId = if (albumCol >= 0) cursor.getLong(albumCol) else 0L
-                    val ids = id to albumId
-                    out[path] = ids
-                    runCatching { File(path).canonicalPath }.getOrNull()?.let { canon ->
-                        out.putIfAbsent(canon, ids)
-                    }
+                    out[path] = id to albumId
                 }
             }
         }
         return out
+    }
+
+    /** Looks up `(audioId, albumId)` by exact path first, normalizing `/sdcard/` symlink lazily only on miss. */
+    fun lookupMediaIds(index: Map<String, Pair<Long, Long>>, filePath: String): Pair<Long, Long>? {
+        index[filePath]?.let { return it }
+        val normalized = if (filePath.startsWith("/sdcard/")) {
+            "/storage/emulated/0/" + filePath.removePrefix("/sdcard/")
+        } else {
+            runCatching { File(filePath).canonicalPath }.getOrNull()
+        }
+        return normalized?.let { index[it] }
     }
 }
 

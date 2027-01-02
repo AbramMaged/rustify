@@ -358,6 +358,7 @@ object RustifyBridge {
         vinyl: Boolean? = null,
         trackUri: String? = null,
         songPace: Float? = null,
+        persist: Boolean = true,
     ): Result<PlaybackExtras> =
         invoke("set_tempo") {
             if (unit != null) put("unit", unit)
@@ -367,6 +368,7 @@ object RustifyBridge {
             if (vinyl != null) put("vinyl", vinyl)
             if (trackUri != null) put("track_uri", trackUri)
             if (songPace != null) put("song_pace", songPace.toDouble())
+            put("persist", persist)
         }.map(PlaybackExtras::fromJson)
 
     suspend fun setPodcastPace(pace: Float): Result<PlayerSnapshot> =

@@ -922,19 +922,19 @@ pub struct SavedEqPresetDto {
     #[serde(default)]
     pub pro: bool,
     pub gains: [f32; 12],
-    #[serde(default = "default_true_dto")]
+    #[serde(default = "default_true")]
     pub auto_preamp: bool,
     #[serde(default)]
     pub preamp_db: f32,
-    #[serde(default = "default_none_effect_dto")]
+    #[serde(default = "default_none")]
     pub effect: String,
 }
 
-fn default_true_dto() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
-fn default_none_effect_dto() -> String {
+pub(crate) fn default_none() -> String {
     "none".into()
 }
 

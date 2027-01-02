@@ -30,7 +30,6 @@ data class ResolvedTheme(
     val appearance: UiAppearancePrefs,
     val bgTop: Color,
     val bgBottom: Color,
-    val bgGlow: Color,
     val surface: Color,
     val surfaceHigh: Color,
     val surfaceBorder: Color,
@@ -42,8 +41,6 @@ data class ResolvedTheme(
     val playBg: Color,
     val playColor: Color,
     val buttonBg: Color,
-    val buttonActiveBg: Color,
-    val buttonActiveColor: Color,
     val danger: Color,
     val cardRadius: Dp,
     val coverRadius: Dp,
@@ -68,7 +65,6 @@ fun resolveRustifyTheme(
             appearance = appearance,
             bgTop = Color(0xFFF6F6F9),
             bgBottom = Color(0xFFEBEBF0),
-            bgGlow = Color(0x1E0088FF),
             surface = Color(0xFFFFFFFF),
             surfaceHigh = Color(0xFFEFEFF4),
             surfaceBorder = Color(0x14000000),
@@ -80,8 +76,6 @@ fun resolveRustifyTheme(
             playBg = Color(0xFFFA2D48),
             playColor = Color(0xFFFFFFFF),
             buttonBg = Color(0xFFE5E5EA),
-            buttonActiveBg = Color(0xFFFA2D48),
-            buttonActiveColor = Color(0xFFFFFFFF),
             danger = Color(0xFFD32F2F),
             cardRadius = appearance.cornerRadiusDp.coerceAtLeast(14).dp,
             coverRadius = appearance.coverRadiusDp.coerceAtLeast(8).dp,
@@ -102,14 +96,10 @@ fun resolveRustifyTheme(
     val baseInk: Color
     val baseBorder: Color
     val baseBtn: Color
-    val baseBtnActive: Color
-    val baseBtnActiveText: Color
-    val baseGlow: Color
 
     if (!useCustomColors && appearance.skin == RustifySkin.LiquidGlass) {
         baseBgTop = Color(0xFF211C38)
         baseBgBottom = Color(0xFF090911)
-        baseGlow = Color(0x38C0ADFF)
         baseAccent = Color(0xFFC0ADFF)
         baseText = Color(0xFFFAF9FF)
         baseMuted = Color(0xFFB9B7CB)
@@ -121,12 +111,9 @@ fun resolveRustifyTheme(
         basePlayBg = Color(0xFFC0ADFF)
         basePlayColor = Color(0xFF1B1033)
         baseBtn = Color(0x2AFFFFFF)
-        baseBtnActive = Color(0xFFC0ADFF)
-        baseBtnActiveText = Color(0xFF1B1033)
     } else if (!useCustomColors && appearance.skin == RustifySkin.AppleMusic) {
         baseBgTop = Color(0xFF1F1F1F)
         baseBgBottom = Color(0xFF121212)
-        baseGlow = Color(0x24FA2D48)
         baseAccent = Color(0xFFFA2D48)
         baseText = Color(0xF5FFFFFF)
         baseMuted = Color(0x99FFFFFF)
@@ -138,12 +125,9 @@ fun resolveRustifyTheme(
         basePlayBg = Color(0xFFFA2D48)
         basePlayColor = Color(0xFFFFFFFF)
         baseBtn = Color(0x1FFFFFFF)
-        baseBtnActive = Color(0xFFFA2D48)
-        baseBtnActiveText = Color(0xFFFFFFFF)
     } else {
         baseBgTop = Color(ct.bgTop)
         baseBgBottom = Color(ct.bgBottom)
-        baseGlow = Color(ct.bgGlow)
         baseAccent = Color(ct.accent)
         baseText = Color(ct.text)
         baseMuted = Color(ct.muted)
@@ -160,8 +144,6 @@ fun resolveRustifyTheme(
         basePlayBg = Color(ct.playBg)
         basePlayColor = Color(ct.playColor)
         baseBtn = Color(ct.buttonBg)
-        baseBtnActive = Color(ct.buttonActiveBg)
-        baseBtnActiveText = Color(ct.buttonActiveColor)
     }
 
     val cardRadius = when (appearance.skin) {
@@ -180,7 +162,6 @@ fun resolveRustifyTheme(
         appearance = appearance,
         bgTop = baseBgTop,
         bgBottom = baseBgBottom,
-        bgGlow = baseGlow,
         surface = baseSurface,
         surfaceHigh = baseSurfaceHigh,
         surfaceBorder = baseBorder,
@@ -192,8 +173,6 @@ fun resolveRustifyTheme(
         playBg = basePlayBg,
         playColor = basePlayColor,
         buttonBg = baseBtn,
-        buttonActiveBg = baseBtnActive,
-        buttonActiveColor = baseBtnActiveText,
         danger = Color(0xFFEF5350),
         cardRadius = cardRadius,
         coverRadius = coverRadius,

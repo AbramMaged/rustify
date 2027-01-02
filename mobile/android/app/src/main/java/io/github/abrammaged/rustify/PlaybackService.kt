@@ -51,29 +51,37 @@ class PlaybackService : Service() {
 
     private var lastSnap: PlayerSnapshot? = null
     private var cachedArtUrl: String? = null
+    private var loadingArtUrl: String? = null
     private var cachedArtBitmap: Bitmap? = null
     private var artLoadJob: Job? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (lastSnap?.isRemote == true) return
                 scope.launch { RustifyBridge.setPaused(true) }
             }
         }
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (lastSnap?.isRemote == true) return@OnAudioFocusChangeListener
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 resumedAfterFocusLoss = false
+                val restoreVol = if (wasDucked) volumeBeforeDuck else null
                 wasDucked = false
-                scope.launch { RustifyBridge.setPaused(true).onSuccess(::refreshNotification) }
+                scope.launch {
+                    if (restoreVol != null) RustifyBridge.setVolume(restoreVol)
+                    RustifyBridge.setPaused(true).onSuccess(::refreshNotification)
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasAudioFocus = false
                 scope.launch {
                     val snap = RustifyBridge.snapshot()
+                    if (snap.isRemote) return@launch
                     resumedAfterFocusLoss = snap.isOn
                     if (snap.isOn) {
                         RustifyBridge.setPaused(true).onSuccess(::refreshNotification)
@@ -82,8 +90,10 @@ class PlaybackService : Service() {
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 scope.launch {
+                    val snap = RustifyBridge.snapshot()
+                    if (snap.isRemote) return@launch
                     if (!wasDucked) {
-                        volumeBeforeDuck = RustifyBridge.snapshot().volume
+                        volumeBeforeDuck = snap.volume
                         wasDucked = true
                     }
                     RustifyBridge.setVolume((volumeBeforeDuck * 0.25f).coerceIn(0.05f, 1f))
@@ -218,24 +228,35 @@ class PlaybackService : Service() {
         val track = snap.nowPlaying
         if (track == null) {
             artLoadJob?.cancel()
+            loadingArtUrl = null
+            abandonFocus()
+            mediaSession.isActive = false
             if (isForeground) {
                 stopForegroundCompat()
+            } else {
+                runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
             }
+            stopSelf()
             return
         }
 
-        if (snap.isOn) {
+        if (!mediaSession.isActive) mediaSession.isActive = true
+        if (snap.isOn && !snap.isRemote) {
             requestFocus()
+        } else if (snap.isRemote && hasAudioFocus) {
+            abandonFocus()
         }
 
         val url = track.artUrl
         val art = if (url != null && url == cachedArtUrl) cachedArtBitmap else null
         postMediaAndNotification(snap, track, art)
 
-        if (url != null && url != cachedArtUrl) {
+        if (url != null && url != cachedArtUrl && url != loadingArtUrl) {
             artLoadJob?.cancel()
+            loadingArtUrl = url
             artLoadJob = scope.launch {
                 val bmp = loadArtBitmap(url)
+                if (loadingArtUrl == url) loadingArtUrl = null
                 if (bmp != null && lastSnap?.nowPlaying?.artUrl == url) {
                     cachedArtUrl = url
                     cachedArtBitmap = bmp
@@ -246,6 +267,7 @@ class PlaybackService : Service() {
             }
         } else if (url == null) {
             artLoadJob?.cancel()
+            loadingArtUrl = null
             cachedArtUrl = null
             cachedArtBitmap = null
         }
@@ -296,8 +318,8 @@ class PlaybackService : Service() {
                 .build()
         )
 
-        val notification = buildNotification(track, snap.isOn, art)
-        if (snap.isOn) {
+        val notification = buildNotification(track, snap.isOn && !snap.isRemote, art)
+        if (snap.isOn && !snap.isRemote) {
             enterForeground(notification)
         } else {
             val nm = getSystemService(NotificationManager::class.java)
@@ -310,12 +332,19 @@ class PlaybackService : Service() {
     }
 
     private fun enterForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        val promoted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
+        if (promoted) {
+            isForeground = true
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification) }
         }
-        isForeground = true
     }
 
     private fun buildPlaceholderNotification(track: Track?): Notification =
@@ -340,12 +369,17 @@ class PlaybackService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        fun serviceAction(action: String, code: Int) = PendingIntent.getService(
-            this,
-            code,
-            Intent(this, PlaybackService::class.java).setAction(action),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        fun serviceAction(action: String, code: Int, foreground: Boolean = false): PendingIntent {
+            val intent = Intent(this, PlaybackService::class.java)
+                .setAction(action)
+                .putExtra(EXTRA_FOREGROUND, foreground)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(this, code, intent, flags)
+            } else {
+                PendingIntent.getService(this, code, intent, flags)
+            }
+        }
 
         val playPauseIcon = if (isOn) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = if (isOn) "Pause" else "Play"
@@ -360,7 +394,7 @@ class PlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(android.R.drawable.ic_media_previous, "Previous", serviceAction(ACTION_PREV, 1))
-            .addAction(playPauseIcon, playPauseLabel, serviceAction(ACTION_TOGGLE, 2))
+            .addAction(playPauseIcon, playPauseLabel, serviceAction(ACTION_TOGGLE, 2, foreground = !isOn))
             .addAction(android.R.drawable.ic_media_next, "Next", serviceAction(ACTION_NEXT, 3))
             .setStyle(
                 MediaStyle()
@@ -395,9 +429,9 @@ class PlaybackService : Service() {
 
         fun sync(context: Context, snap: PlayerSnapshot) {
             val intent = Intent(context, PlaybackService::class.java)
-            if (snap.nowPlaying != null && snap.isOn) {
+            if (snap.nowPlaying != null && snap.isOn && !snap.isRemote) {
                 intent.putExtra(EXTRA_FOREGROUND, true)
-                ContextCompat.startForegroundService(context, intent)
+                runCatching { ContextCompat.startForegroundService(context, intent) }
             } else if (snap.nowPlaying != null) {
                 runCatching { context.startService(intent) }
             }
