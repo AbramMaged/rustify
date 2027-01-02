@@ -1,6 +1,7 @@
 package io.github.abrammaged.rustify
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,7 +28,12 @@ object RustifyBridge {
     }
 
     @JvmStatic
-    private external fun nativeInit(context: Context, dataDir: String, timeZone: String): Boolean
+    private external fun nativeInit(
+        context: Context,
+        dataDir: String,
+        timeZone: String,
+        deviceName: String,
+    ): Boolean
 
     @JvmStatic
     private external fun nativeInvoke(commandJson: String): String
@@ -47,7 +53,9 @@ object RustifyBridge {
             if (initialized) return
             val dataDir = File(context.filesDir, "rustify").apply { mkdirs() }
             val tz = TimeZone.getDefault().id
-            nativeInit(context.applicationContext, dataDir.absolutePath, tz)
+            val model = Build.MODEL?.trim().orEmpty()
+            val deviceName = if (model.isNotEmpty()) "Rustify ($model)" else "Rustify Android"
+            nativeInit(context.applicationContext, dataDir.absolutePath, tz, deviceName)
             initialized = true
         }
     }
@@ -222,4 +230,19 @@ object RustifyBridge {
             put("preset", preset)
             put("persist", persist)
         }.map(AudioSettings::fromJson)
+
+    suspend fun loadConnectStatus(): Result<ConnectState> =
+        invoke("connect_status").map(ConnectState::fromJson)
+
+    suspend fun setConnect(enabled: Boolean, privateSession: Boolean): Result<ConnectState> =
+        invoke("set_connect") {
+            put("enabled", enabled)
+            put("private_session", privateSession)
+        }.map(ConnectState::fromJson)
+
+    suspend fun refreshDevices(): Result<ConnectState> =
+        invoke("refresh_devices").map(ConnectState::fromJson)
+
+    suspend fun transferPlayback(deviceId: String): Result<ConnectState> =
+        invoke("transfer_playback") { put("device_id", deviceId) }.map(ConnectState::fromJson)
 }

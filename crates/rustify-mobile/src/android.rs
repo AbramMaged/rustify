@@ -26,10 +26,12 @@ pub extern "system" fn Java_io_github_abrammaged_rustify_RustifyBridge_nativeIni
     context: JObject<'local>,
     data_dir: JString<'local>,
     time_zone: JString<'local>,
+    device_name: JString<'local>,
 ) -> jboolean {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<jboolean> {
         let dir = data_dir.try_to_string(env)?;
         let tz = time_zone.try_to_string(env).ok();
+        let dev_name = device_name.try_to_string(env).ok();
 
         if APP_CONTEXT.get().is_none() {
             let vm = env.get_java_vm()?;
@@ -68,7 +70,7 @@ pub extern "system" fn Java_io_github_abrammaged_rustify_RustifyBridge_nativeIni
             }
         }));
 
-        Ok(configure_platform(PathBuf::from(dir), tz))
+        Ok(configure_platform(PathBuf::from(dir), tz, dev_name))
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>()
 }

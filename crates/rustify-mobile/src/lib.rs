@@ -4,6 +4,7 @@
 //! inside Rustify's single `rustify_player::Player` engine while exposing a small
 //! JSON command/snapshot interface for the Kotlin/Jetpack Compose Android app.
 
+pub mod connect;
 pub mod dto;
 pub mod engine;
 #[cfg(target_os = "android")]
@@ -128,6 +129,8 @@ mod tests {
             eq_preamp_db: -2.5,
             eq_effect: "reverb".into(),
             eq_preset: "Deep".into(),
+            connect_enabled: true,
+            private_session: false,
         };
         crate::engine::save_mobile_audio_prefs(&path, &prefs);
         let loaded = crate::engine::load_mobile_audio_prefs(&path);

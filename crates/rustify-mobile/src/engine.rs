@@ -3,11 +3,12 @@
 //! Uses Rustify's single audio engine (`rustify_player::Player`) and exposes a
 //! JSON command/response boundary so the Android UI stays decoupled from desktop UI code.
 
+use crate::connect::{self, ConnectHandle};
 use crate::dto::{
     eq_config_from_parts, eq_effect_from_str, eq_effect_to_str, normalize_eq_gains,
     quality_from_str, quality_to_str, volume_level_from_str, volume_level_to_str, AlbumDto,
-    ApiResponse, ArtistDto, AudioSettingsDto, DeviceCodeDto, HomeDto, LibraryDto, LoginStatusDto,
-    LyricsDto, PlayerSnapshotDto, PlaylistDto, ProfileDto, SearchDto, TrackDto,
+    ApiResponse, ArtistDto, AudioSettingsDto, ConnectStateDto, DeviceCodeDto, HomeDto, LibraryDto,
+    LoginStatusDto, LyricsDto, PlayerSnapshotDto, PlaylistDto, ProfileDto, SearchDto, TrackDto,
 };
 use rustify_core::catalog::{self, Track};
 use rustify_core::login::{self, DevicePoll};
@@ -62,6 +63,9 @@ pub(crate) struct MobileAudioPrefs {
     pub eq_effect: String,
     #[serde(default = "default_preset")]
     pub eq_preset: String,
+    #[serde(default = "default_true")]
+    pub connect_enabled: bool,
+    pub private_session: bool,
 }
 
 impl Default for MobileAudioPrefs {
@@ -77,6 +81,8 @@ impl Default for MobileAudioPrefs {
             eq_preamp_db: 0.0,
             eq_effect: default_effect(),
             eq_preset: default_preset(),
+            connect_enabled: true,
+            private_session: false,
         }
     }
 }
@@ -153,8 +159,13 @@ fn read_android_tz() -> Option<String> {
     ANDROID_TZ.read().ok().and_then(|g| g.clone())
 }
 
-/// Configures process-wide data directory and platform time zone lookup once at app startup.
-pub fn configure_platform(data_dir: PathBuf, time_zone: Option<String>) -> bool {
+/// Configures process-wide data directory, time zone lookup, and Connect device display name once at app startup.
+pub fn configure_platform(
+    data_dir: PathBuf,
+    time_zone: Option<String>,
+    device_name: Option<String>,
+) -> bool {
+    connect::set_device_name(device_name);
     if let Some(tz) = time_zone.filter(|t| !t.trim().is_empty()) {
         if let Ok(mut slot) = ANDROID_TZ.write() {
             *slot = Some(tz);
@@ -222,6 +233,14 @@ pub enum Command {
         #[serde(default = "default_true")]
         persist: bool,
     },
+    ConnectStatus,
+    SetConnect {
+        enabled: bool,
+        #[serde(default)]
+        private_session: bool,
+    },
+    RefreshDevices,
+    TransferPlayback { device_id: String },
 }
 
 struct SignedIn {
@@ -229,6 +248,7 @@ struct SignedIn {
     sp: SpClient,
     pf: Pathfinder,
     player: Player,
+    connect: ConnectHandle,
     username: Option<String>,
     /// Tracks cached per context URI so Android can start playback by context URI + index
     /// without re-serializing large track lists back across JNI.
@@ -308,11 +328,10 @@ impl MobileEngine {
         let api = ApiClient::from_session(&session);
         let sp = SpClient::new(api.clone());
         let pf = Pathfinder::new(api.clone());
-        let player = Player::spawn(session);
-        if let Ok(cb_guard) = self.on_change.read() {
-            if let Some(cb) = cb_guard.clone() {
-                player.on_playback_change(move || cb());
-            }
+        let player = Player::spawn(session.clone());
+        let on_change_cb = self.on_change.read().ok().and_then(|g| g.clone());
+        if let Some(cb) = on_change_cb.clone() {
+            player.on_playback_change(move || cb());
         }
         let prefs = user_data::load_preferences();
         player.set_volume(prefs.volume.clamp(0.0, 1.0));
@@ -332,8 +351,21 @@ impl MobileEngine {
         player.normalize(audio_prefs.normalize_option());
         player.equalizer().configure(audio_prefs.to_eq_config());
 
+        let connect = ConnectHandle::spawn(
+            self.rt.handle(),
+            session,
+            api.clone(),
+            sp.clone(),
+            pf.clone(),
+            player.clone(),
+            audio_prefs.connect_enabled,
+            audio_prefs.private_session,
+            on_change_cb,
+        );
+
         let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = guard.take() {
+            old.connect.stop();
             old.player.stop();
         }
         *guard = Some(SignedIn {
@@ -341,6 +373,7 @@ impl MobileEngine {
             sp,
             pf,
             player,
+            connect,
             username: username.clone(),
             contexts: HashMap::new(),
             audio_prefs,
@@ -470,6 +503,7 @@ impl MobileEngine {
             Command::Logout => {
                 let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(old) = guard.take() {
+                    old.connect.stop();
                     old.player.stop();
                 }
                 drop(guard);
@@ -745,6 +779,66 @@ impl MobileEngine {
                     save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
                 }
                 to_val(dto)
+            }
+            Command::ConnectStatus => {
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let dto = match guard.as_ref() {
+                    Some(s) => s.connect.snapshot(),
+                    None => {
+                        let p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                        ConnectStateDto {
+                            enabled: p.connect_enabled,
+                            private_session: p.private_session,
+                            connected: false,
+                            status: "Signed out".into(),
+                            local_device_id: user_data::stable_device_id(),
+                            active_device_id: String::new(),
+                            devices: Vec::new(),
+                        }
+                    }
+                };
+                to_val(dto)
+            }
+            Command::SetConnect { enabled, private_session } => {
+                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let (prefs, dto) = if let Some(s) = guard.as_mut() {
+                    s.audio_prefs.connect_enabled = enabled;
+                    s.audio_prefs.private_session = private_session;
+                    s.connect.set_options(enabled, private_session);
+                    (s.audio_prefs.clone(), s.connect.snapshot())
+                } else {
+                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    p.connect_enabled = enabled;
+                    p.private_session = private_session;
+                    let dto = ConnectStateDto {
+                        enabled,
+                        private_session,
+                        connected: false,
+                        status: if enabled { "Signed out".into() } else { "Off".into() },
+                        local_device_id: user_data::stable_device_id(),
+                        active_device_id: String::new(),
+                        devices: Vec::new(),
+                    };
+                    (p, dto)
+                };
+                drop(guard);
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                to_val(dto)
+            }
+            Command::RefreshDevices => {
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(s) = guard.as_ref() {
+                    s.connect.refresh_devices();
+                    to_val(s.connect.snapshot())
+                } else {
+                    Err("not signed in".into())
+                }
+            }
+            Command::TransferPlayback { device_id } => {
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                s.connect.transfer_to(device_id)?;
+                to_val(s.connect.snapshot())
             }
         }
     }

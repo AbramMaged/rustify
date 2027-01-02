@@ -128,4 +128,48 @@ class ModelsTest {
         assertEquals(2f, expanded[EqConstants.BASIC_INDICES[5]], 0.001f)
         assertEquals(0f, expanded[0], 0.001f)
     }
+
+    @Test
+    fun connectStateParsesDevicesAndSyncStatus() {
+        val sample = JSONObject(
+            """
+            {
+              "enabled": true,
+              "private_session": false,
+              "connected": true,
+              "status": "Connected · Syncing with Spotify",
+              "local_device_id": "phone-1",
+              "active_device_id": "phone-1",
+              "devices": [
+                {
+                  "id": "phone-1",
+                  "name": "Rustify (Pixel 8)",
+                  "kind": "smartphone",
+                  "is_active": true,
+                  "is_self": true,
+                  "can_transfer": true,
+                  "volume": 0.85
+                },
+                {
+                  "id": "pc-2",
+                  "name": "DESKTOP-PC",
+                  "kind": "computer",
+                  "is_active": false,
+                  "is_self": false,
+                  "can_transfer": true,
+                  "volume": 0.5
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val state = ConnectState.fromJson(sample)
+        assertTrue(state.enabled)
+        assertFalse(state.privateSession)
+        assertTrue(state.connected)
+        assertEquals("phone-1", state.localDeviceId)
+        assertEquals(2, state.devices.size)
+        assertTrue(state.devices[0].isSelf)
+        assertEquals("computer", state.devices[1].kind)
+    }
 }

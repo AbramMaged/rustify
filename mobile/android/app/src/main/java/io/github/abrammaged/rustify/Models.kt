@@ -481,6 +481,56 @@ object EqConstants {
 }
 
 @Immutable
+data class ConnectDevice(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val isActive: Boolean,
+    val isSelf: Boolean,
+    val canTransfer: Boolean,
+    val volume: Float,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ConnectDevice(
+            id = o.optString("id"),
+            name = o.optString("name"),
+            kind = o.optString("kind", "other"),
+            isActive = o.optBoolean("is_active", false),
+            isSelf = o.optBoolean("is_self", false),
+            canTransfer = o.optBoolean("can_transfer", true),
+            volume = o.optDouble("volume", 1.0).toFloat(),
+        )
+    }
+}
+
+@Immutable
+data class ConnectState(
+    val enabled: Boolean = true,
+    val privateSession: Boolean = false,
+    val connected: Boolean = false,
+    val status: String = "Connecting…",
+    val localDeviceId: String = "",
+    val activeDeviceId: String = "",
+    val devices: List<ConnectDevice> = emptyList(),
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ConnectState {
+            val arr = o.optJSONArray("devices") ?: JSONArray()
+            val list = (0 until arr.length()).map { ConnectDevice.fromJson(arr.getJSONObject(it)) }
+            return ConnectState(
+                enabled = o.optBoolean("enabled", true),
+                privateSession = o.optBoolean("private_session", false),
+                connected = o.optBoolean("connected", false),
+                status = o.optString("status", ""),
+                localDeviceId = o.optString("local_device_id", ""),
+                activeDeviceId = o.optString("active_device_id", ""),
+                devices = list,
+            )
+        }
+    }
+}
+
+@Immutable
 data class AudioSettings(
     val quality: String = "auto",
     val normalize: Boolean = true,

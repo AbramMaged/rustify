@@ -24,22 +24,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -61,6 +71,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.abrammaged.rustify.ConnectDevice
+import io.github.abrammaged.rustify.ConnectState
 import io.github.abrammaged.rustify.PlayerSnapshot
 import io.github.abrammaged.rustify.RustifyViewModel
 import io.github.abrammaged.rustify.UiState
@@ -70,11 +82,14 @@ import kotlinx.coroutines.flow.StateFlow
 fun MiniPlayerBar(
     playbackFlow: StateFlow<PlayerSnapshot>,
     positionFlow: StateFlow<Long>,
+    connectFlow: StateFlow<ConnectState>,
     onExpand: () -> Unit,
+    onOpenDevices: () -> Unit,
     onTogglePause: () -> Unit,
     onNext: () -> Unit,
 ) {
     val player by playbackFlow.collectAsState()
+    val connect by connectFlow.collectAsState()
     val track = player.nowPlaying ?: return
     val surfaceColor = remember(track.color) {
         track.color?.let {
@@ -115,6 +130,14 @@ fun MiniPlayerBar(
                         color = Color(0xCCFFFFFF),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onOpenDevices) {
+                    Icon(
+                        imageVector = Icons.Rounded.SpeakerGroup,
+                        contentDescription = "Connect to a device",
+                        tint = if (connect.connected) RustifyColors.Accent else Color(0xCCFFFFFF),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
                 if (player.audioLoading) {
@@ -320,8 +343,17 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val connect by vm.connect.collectAsState()
+            IconButton(onClick = { vm.setDevicesSheetOpen(true) }) {
+                Icon(
+                    Icons.Rounded.SpeakerGroup,
+                    contentDescription = "Devices",
+                    tint = if (connect.connected) RustifyColors.Accent else RustifyColors.TextSecondary,
+                )
+            }
             IconButton(onClick = {
                 val next = if (panel == PlayerPanel.Lyrics) PlayerPanel.Cover else PlayerPanel.Lyrics
                 panel = next
@@ -473,6 +505,117 @@ private fun QueueView(player: PlayerSnapshot, vm: RustifyViewModel) {
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectDevicesSheet(
+    connectFlow: StateFlow<ConnectState>,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onSelectDevice: (ConnectDevice) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+) {
+    val connect by connectFlow.collectAsState()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = RustifyColors.Surface,
+        contentColor = RustifyColors.TextPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Connect to a device", style = MaterialTheme.typography.titleLarge, color = RustifyColors.TextPrimary)
+                    Text(
+                        connect.status.ifBlank { if (connect.connected) "Connected" else "Offline" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (connect.connected) RustifyColors.Accent else RustifyColors.TextSecondary,
+                    )
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh devices", tint = RustifyColors.TextSecondary)
+                }
+            }
+
+            if (!connect.enabled) {
+                Text(
+                    "Spotify Connect is turned off. Enable it to sync playback and control Rustify from Spotify.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RustifyColors.TextSecondary,
+                )
+                Button(
+                    onClick = { onToggleEnabled(true) },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RustifyColors.Accent),
+                ) {
+                    Text("Enable Spotify Connect", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            } else if (connect.devices.isEmpty()) {
+                Text(
+                    "Looking for devices on your Spotify account…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RustifyColors.TextSecondary,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                connect.devices.forEach { dev ->
+                    val icon = when (dev.kind) {
+                        "computer", "chromebook" -> Icons.Rounded.Computer
+                        "smartphone", "tablet" -> Icons.Rounded.Smartphone
+                        "tv", "cast_video", "stb" -> Icons.Rounded.Tv
+                        else -> Icons.Rounded.Speaker
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (dev.isActive) Color(0x1E1ED760) else Color.Transparent)
+                            .clickable(enabled = dev.canTransfer && !dev.isActive) {
+                                onSelectDevice(dev)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = if (dev.isActive) RustifyColors.Accent else RustifyColors.TextPrimary,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (dev.isSelf) "${dev.name} (This phone)" else dev.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (dev.isActive) RustifyColors.Accent else RustifyColors.TextPrimary,
+                            )
+                            Text(
+                                when {
+                                    dev.isActive -> "Active device"
+                                    dev.canTransfer -> "Tap to transfer playback"
+                                    else -> "Available"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RustifyColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

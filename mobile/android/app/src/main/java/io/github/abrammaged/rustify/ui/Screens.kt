@@ -54,6 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -735,6 +736,60 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = vm::logout, shape = RoundedCornerShape(20.dp)) {
                         Text("Sign out", color = RustifyColors.Danger)
+                    }
+                }
+            }
+        }
+
+        item {
+            val connect by vm.connect.collectAsState()
+            SettingsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Spotify Connect & Sync", style = MaterialTheme.typography.titleMedium, color = RustifyColors.TextPrimary)
+                        Text(
+                            connect.status.ifBlank { if (connect.connected) "Connected" else "Off" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (connect.connected) RustifyColors.Accent else RustifyColors.TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = connect.enabled,
+                        onCheckedChange = { vm.setConnect(it, connect.privateSession) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RustifyColors.Accent),
+                    )
+                }
+                if (connect.enabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Private session", style = MaterialTheme.typography.bodyMedium, color = RustifyColors.TextPrimary)
+                            Text(
+                                "Turn off to show playback in Spotify & Discord.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RustifyColors.TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = connect.privateSession,
+                            onCheckedChange = { vm.setConnect(true, it) },
+                            colors = SwitchDefaults.colors(checkedTrackColor = RustifyColors.Accent),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { vm.setDevicesSheetOpen(true) },
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Show devices (${connect.devices.size})", color = RustifyColors.TextPrimary)
                     }
                 }
             }

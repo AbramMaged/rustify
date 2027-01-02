@@ -66,6 +66,7 @@ data class UiState(
     val profile: Profile? = null,
     val audioSettings: AudioSettings = AudioSettings(),
     val playerExpanded: Boolean = false,
+    val devicesSheetOpen: Boolean = false,
     val likedTracks: Map<String, Boolean> = emptyMap(),
     val lyricsVisible: Boolean = false,
     val lyricsTrackUri: String? = null,
@@ -84,6 +85,9 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _connect = MutableStateFlow(ConnectState())
+    val connect: StateFlow<ConnectState> = _connect.asStateFlow()
 
     private var loginJob: Job? = null
     private var searchJob: Job? = null
@@ -108,6 +112,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             RustifyBridge.playbackChanged.collect {
                 applySnapshot(RustifyBridge.snapshot())
+                refreshConnectSnapshot()
             }
         }
         // Smooth local position interpolation with zero JNI/JSON overhead on each tick.
@@ -238,6 +243,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             RustifyBridge.logout()
             _playback.value = PlayerSnapshot.empty()
             _positionMs.value = 0L
+            _connect.value = ConnectState(enabled = false, connected = false, status = "Signed out")
             _ui.update { UiState(auth = AuthUiState.SignedOut()) }
         }
     }
@@ -246,6 +252,50 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             RustifyBridge.loadProfile().onSuccess { p -> _ui.update { it.copy(profile = p) } }
             RustifyBridge.loadAudioSettings().onSuccess { s -> _ui.update { it.copy(audioSettings = s) } }
+            refreshConnectSnapshot()
+        }
+    }
+
+    private fun refreshConnectSnapshot() {
+        viewModelScope.launch {
+            RustifyBridge.loadConnectStatus().onSuccess { _connect.value = it }
+        }
+    }
+
+    fun setDevicesSheetOpen(open: Boolean) {
+        _ui.update { it.copy(devicesSheetOpen = open) }
+        if (open) {
+            refreshDevices()
+        }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch {
+            RustifyBridge.refreshDevices().onSuccess { _connect.value = it }
+            delay(500)
+            RustifyBridge.loadConnectStatus().onSuccess { _connect.value = it }
+        }
+    }
+
+    fun setConnect(enabled: Boolean, privateSession: Boolean) {
+        _connect.update { it.copy(enabled = enabled, privateSession = privateSession) }
+        viewModelScope.launch {
+            RustifyBridge.setConnect(enabled, privateSession)
+                .onSuccess { _connect.value = it }
+                .onFailure { showToast(it.message ?: "Could not update Spotify Connect") }
+        }
+    }
+
+    fun transferPlayback(device: ConnectDevice) {
+        viewModelScope.launch {
+            RustifyBridge.transferPlayback(device.id)
+                .onSuccess {
+                    _connect.value = it
+                    showToast("Transferring to ${device.name}")
+                    delay(700)
+                    RustifyBridge.loadConnectStatus().onSuccess { latest -> _connect.value = latest }
+                }
+                .onFailure { showToast(it.message ?: "Transfer failed") }
         }
     }
 

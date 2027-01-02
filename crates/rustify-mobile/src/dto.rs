@@ -543,6 +543,28 @@ impl PlayerSnapshotDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectDeviceDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub is_active: bool,
+    pub is_self: bool,
+    pub can_transfer: bool,
+    pub volume: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectStateDto {
+    pub enabled: bool,
+    pub private_session: bool,
+    pub connected: bool,
+    pub status: String,
+    pub local_device_id: String,
+    pub active_device_id: String,
+    pub devices: Vec<ConnectDeviceDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioSettingsDto {
     pub quality: String,
     pub normalize: bool,

@@ -42,6 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.abrammaged.rustify.ui.ConnectDevicesSheet
 import io.github.abrammaged.rustify.ui.DetailScreen
 import io.github.abrammaged.rustify.ui.FullPlayerOverlay
 import io.github.abrammaged.rustify.ui.HomeScreen
@@ -140,7 +141,9 @@ private fun RustifyRoot(
                     MiniPlayerBar(
                         playbackFlow = vm.playback,
                         positionFlow = vm.positionMs,
+                        connectFlow = vm.connect,
                         onExpand = { vm.setPlayerExpanded(true) },
+                        onOpenDevices = { vm.setDevicesSheetOpen(true) },
                         onTogglePause = vm::togglePause,
                         onNext = vm::next,
                     )
@@ -208,6 +211,16 @@ private fun RustifyRoot(
             exit = slideOutVertically(targetOffsetY = { it }),
         ) {
             FullPlayerOverlay(ui = ui, vm = vm)
+        }
+
+        if (ui.devicesSheetOpen) {
+            ConnectDevicesSheet(
+                connectFlow = vm.connect,
+                onDismiss = { vm.setDevicesSheetOpen(false) },
+                onRefresh = vm::refreshDevices,
+                onSelectDevice = vm::transferPlayback,
+                onToggleEnabled = { on -> vm.setConnect(on, vm.connect.value.privateSession) },
+            )
         }
     }
 }

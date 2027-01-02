@@ -3372,13 +3372,22 @@ dependencies = [
 name = "rustify-mobile"
 version = "0.2.4"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "futures-util",
  "jni",
  "ndk-context",
+ "protobuf",
+ "protobuf-codegen",
+ "reqwest",
+ "ring",
  "rustify-core",
  "rustify-player",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
