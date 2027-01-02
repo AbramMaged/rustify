@@ -551,6 +551,8 @@ pub struct PlayerSnapshotDto {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub upcoming: Vec<UpcomingDto>,
+    pub is_remote: bool,
+    pub remote_device_name: Option<String>,
 }
 
 impl PlayerSnapshotDto {
@@ -580,6 +582,8 @@ impl PlayerSnapshotDto {
             error: None,
             notice: None,
             upcoming: Vec::new(),
+            is_remote: false,
+            remote_device_name: None,
         }
     }
 
@@ -619,6 +623,8 @@ impl PlayerSnapshotDto {
             error: state.error.clone(),
             notice: state.notice.clone(),
             upcoming: state.upcoming.iter().take(40).map(UpcomingDto::from).collect(),
+            is_remote: false,
+            remote_device_name: None,
         }
     }
 }
@@ -698,7 +704,7 @@ impl From<&GenrePage> for GenrePageDto {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecentItemDto {
     pub uri: String,
     pub kind: String,
@@ -706,6 +712,7 @@ pub struct RecentItemDto {
     pub subtitle: String,
     pub art_url: Option<String>,
     pub color: Option<u32>,
+    #[serde(default)]
     pub added_at: String,
 }
 
@@ -906,6 +913,28 @@ pub struct ConnectStateDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedEqPresetDto {
+    pub name: String,
+    #[serde(default)]
+    pub pro: bool,
+    pub gains: [f32; 12],
+    #[serde(default = "default_true_dto")]
+    pub auto_preamp: bool,
+    #[serde(default)]
+    pub preamp_db: f32,
+    #[serde(default = "default_none_effect_dto")]
+    pub effect: String,
+}
+
+fn default_true_dto() -> bool {
+    true
+}
+
+fn default_none_effect_dto() -> String {
+    "none".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioSettingsDto {
     pub quality: String,
     pub normalize: bool,
@@ -917,6 +946,8 @@ pub struct AudioSettingsDto {
     pub eq_preamp_db: f32,
     pub eq_effect: String,
     pub eq_preset: String,
+    #[serde(default)]
+    pub saved_presets: Vec<SavedEqPresetDto>,
 }
 
 pub fn normalize_eq_gains(raw: &[f32]) -> [f32; 12] {

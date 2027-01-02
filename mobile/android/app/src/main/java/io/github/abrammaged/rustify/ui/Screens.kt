@@ -1,5 +1,6 @@
 package io.github.abrammaged.rustify.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
@@ -65,6 +67,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +78,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -98,6 +103,7 @@ import io.github.abrammaged.rustify.Card
 import io.github.abrammaged.rustify.DetailContent
 import io.github.abrammaged.rustify.DetailRoute
 import io.github.abrammaged.rustify.Episode
+import io.github.abrammaged.rustify.RecentItem
 import io.github.abrammaged.rustify.LibraryItem
 import io.github.abrammaged.rustify.R
 import io.github.abrammaged.rustify.RustifyViewModel
@@ -275,6 +281,15 @@ fun ProfileDrawerContent(
                 onClick = {
                     onCloseDrawer()
                     vm.pushDetail(DetailRoute.WhatsNew)
+                },
+            )
+            DrawerNavRow(
+                icon = Icons.Rounded.FolderOpen,
+                label = "Local files",
+                subtitle = if (ui.localTracks.isNotEmpty()) "${ui.localTracks.size} songs on device" else "Music on this phone",
+                onClick = {
+                    onCloseDrawer()
+                    vm.pushDetail(DetailRoute.LocalFiles)
                 },
             )
             DrawerNavRow(
@@ -536,7 +551,10 @@ private fun ShortcutGridTile(
 }
 
 /**
- * Exact 1:1 Android Spotify Search screen (matching Image 6).
+ * Exact 1:1 Android Spotify Search screen:
+ * - Idle: Avatar + "Search" + white "What do you want to listen to?" pill + "Start browsing" genre grid
+ * - Active (when tapped): ← + dark rounded pill + "Recents" list (with 48 dp art, verified artist badges,
+ *   + / green check, × remove) when empty, or clean vertical Spotify live results when typing.
  */
 @Composable
 fun SearchScreen(
@@ -548,160 +566,547 @@ fun SearchScreen(
 ) {
     val theme = LocalRustifyTheme.current
     val player by vm.playback.collectAsState()
+    var searchActive by remember { mutableStateOf(ui.searchQuery.isNotEmpty()) }
     var searchTab by remember { mutableStateOf("top") }
+    val focusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = searchActive) {
+        searchActive = false
+        vm.onSearchQueryChange("")
+    }
+
+    LaunchedEffect(searchActive) {
+        if (searchActive) {
+            vm.loadRecentSearches()
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AvatarButton(ui.profile?.avatarUrl, onClick = onOpenDrawer)
-            Text("Search", style = MaterialTheme.typography.headlineMedium, color = theme.textPrimary)
-        }
-
-        val barBg = if (theme.isLight) Color(0xFFE9E9EE) else Color.White
-        val barFg = Color(0xFF121212)
-        Surface(
-            color = barBg,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .height(48.dp),
-        ) {
+        if (!searchActive) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF282828), modifier = Modifier.size(22.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (ui.searchQuery.isEmpty()) {
-                        Text(
-                            "What do you want to listen to?",
-                            color = Color(0xFF535353),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    BasicTextField(
-                        value = ui.searchQuery,
-                        onValueChange = vm::onSearchQueryChange,
-                        singleLine = true,
-                        cursorBrush = SolidColor(barFg),
-                        textStyle = TextStyle(
-                            color = barFg,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = RustifySansFamily,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
+                AvatarButton(ui.profile?.avatarUrl, onClick = onOpenDrawer)
+                Text("Search", style = MaterialTheme.typography.headlineMedium, color = theme.textPrimary)
+            }
+
+            val barBg = if (theme.isLight) Color(0xFFE9E9EE) else Color.White
+            Surface(
+                color = barBg,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .height(48.dp)
+                    .clickable { searchActive = true },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF282828), modifier = Modifier.size(22.dp))
+                    Text(
+                        "What do you want to listen to?",
+                        color = Color(0xFF535353),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
-                if (ui.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { vm.onSearchQueryChange("") }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Clear, contentDescription = "Clear", tint = Color(0xFF282828))
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 14.dp,
+                    bottom = bottomPadding.calculateBottomPadding() + 20.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Text("Start browsing", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                }
+                if (ui.browseLoading && ui.browseCards.isEmpty()) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = theme.accent)
+                        }
+                    }
+                } else {
+                    val rows = ui.browseCards.chunked(2)
+                    items(rows.size, key = { idx -> "browse_row_$idx" }) { idx ->
+                        val pair = rows[idx]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            pair.forEach { card ->
+                                BrowseCategoryTile(
+                                    card = card,
+                                    onClick = { vm.openBrowseCard(card) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
-        }
-
-        if (ui.searchLoading) {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = theme.accent)
-            }
         } else {
-            val res = ui.searchResults
-            if (res == null) {
+            // Active Spotify Search header (exact Screenshot #1): ← + dark rounded pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(onClick = {
+                    searchActive = false
+                    vm.onSearchQueryChange("")
+                }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = theme.textPrimary)
+                }
+                Surface(
+                    color = if (theme.isLight) theme.surfaceHigh else Color(0xFF282828),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .padding(end = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (ui.searchQuery.isEmpty()) {
+                                Text(
+                                    "What do you want to listen to?",
+                                    color = Color(0x99FFFFFF),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Normal,
+                                )
+                            }
+                            BasicTextField(
+                                value = ui.searchQuery,
+                                onValueChange = vm::onSearchQueryChange,
+                                singleLine = true,
+                                cursorBrush = SolidColor(theme.accent),
+                                textStyle = TextStyle(
+                                    color = theme.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = RustifySansFamily,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester),
+                            )
+                        }
+                        if (ui.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { vm.onSearchQueryChange("") }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ui.searchQuery.isBlank()) {
+                // Exact Screenshot #1 "Recents" vertical list
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 14.dp,
-                        bottom = bottomPadding.calculateBottomPadding() + 20.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
                 ) {
                     item {
-                        Text("Start browsing", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                        Text(
+                            "Recents",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = theme.textPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
                     }
-                    if (ui.browseLoading && ui.browseCards.isEmpty()) {
+                    if (ui.recentSearchesLoading && ui.recentSearches.isEmpty()) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = theme.accent)
                             }
                         }
-                    } else {
-                        val rows = ui.browseCards.chunked(2)
-                        items(rows.size, key = { idx -> "browse_row_$idx" }) { idx ->
-                            val pair = rows[idx]
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    } else if (ui.recentSearches.isEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                pair.forEach { card ->
-                                    BrowseCategoryTile(
-                                        card = card,
-                                        onClick = { vm.openBrowseCard(card) },
-                                        modifier = Modifier.weight(1f),
+                                Text("Play what you love", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                                Text(
+                                    "Search for artists, songs, podcasts, and more.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = theme.textSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(ui.recentSearches, key = { idx, it -> "${it.uri}_$idx" }) { _, item ->
+                            val isArtist = item.kind == "artist" || item.uri.startsWith("spotify:artist:")
+                            val isTrack = item.kind == "track" || item.uri.startsWith("spotify:track:")
+                            val isPlaylist = item.kind == "playlist" || item.uri.startsWith("spotify:playlist:")
+                            val saved = if (isTrack) ui.likedTracks[item.uri] == true else ui.savedCollections[item.uri] == true
+                            val subtitleText = when {
+                                isTrack -> if (item.subtitle.isNotBlank()) "Song • ${item.subtitle}" else "Song"
+                                isArtist -> "Artist"
+                                isPlaylist -> "Playlist"
+                                item.kind == "album" -> if (item.subtitle.isNotBlank()) "Album • ${item.subtitle}" else "Album"
+                                else -> item.subtitle.ifBlank { item.kind.replaceFirstChar(Char::uppercase) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { vm.openRecentSearchItem(item) }
+                                    .padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CoverArt(
+                                    url = item.artUrl,
+                                    round = isArtist,
+                                    sizeHintDp = 52,
+                                    radiusOverride = if (isArtist) 24.dp else 4.dp,
+                                    modifier = Modifier.size(48.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            item.title,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (activeTrackUri == item.uri) theme.accent else theme.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isArtist) {
+                                            Icon(
+                                                Icons.Rounded.Verified,
+                                                contentDescription = null,
+                                                tint = Color(0xFF9BF0B0),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        subtitleText,
+                                        fontSize = 13.sp,
+                                        color = theme.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                if (isTrack || isPlaylist) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isTrack) {
+                                                vm.toggleLikeTrack(
+                                                    Track(
+                                                        uri = item.uri,
+                                                        title = item.title,
+                                                        artists = item.subtitle,
+                                                        artistUri = null,
+                                                        albumName = null,
+                                                        albumUri = null,
+                                                        durationMs = 0L,
+                                                        artUrl = item.artUrl,
+                                                        color = item.color,
+                                                        playable = true,
+                                                        explicit = false,
+                                                    )
+                                                )
+                                            } else {
+                                                vm.toggleSaveCollection(item.uri)
+                                            }
+                                        },
+                                        modifier = Modifier.size(38.dp),
+                                    ) {
+                                        Icon(
+                                            if (saved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                            contentDescription = if (saved) "Saved" else "Save",
+                                            tint = if (saved) theme.accent else theme.textSecondary,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { vm.removeRecentSearch(item.uri) },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OutlinedButton(
+                                    onClick = vm::clearRecentSearches,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, theme.surfaceBorder),
+                                ) {
+                                    Text("Clear recent searches", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = theme.textPrimary)
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                val filterChips = listOf(
-                    "top" to "Top",
-                    "songs" to "Songs",
-                    "artists" to "Artists",
-                    "albums" to "Albums",
-                    "playlists" to "Playlists",
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(filterChips) { (key, label) ->
-                        SpotifyPill(label = label, selected = searchTab == key, onClick = { searchTab = key })
-                    }
+            } else if (ui.searchLoading) {
+                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = theme.accent)
                 }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
-                ) {
-                    if ((searchTab == "top" || searchTab == "songs") && res.tracks.isNotEmpty()) {
-                        item { SectionHeader("Songs") }
-                        val list = if (searchTab == "songs") res.tracks else res.tracks.take(8)
-                        itemsIndexed(list, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
-                            TrackRow(
-                                track = track,
-                                active = activeTrackUri == track.uri,
-                                isPlaying = player.isPlaying,
-                                liked = ui.likedTracks[track.uri] == true,
-                                onClick = { vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx) },
-                                onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
-                            )
+            } else {
+                val res = ui.searchResults
+                if (res != null) {
+                    val filterChips = listOf(
+                        "top" to "Top",
+                        "songs" to "Songs",
+                        "artists" to "Artists",
+                        "albums" to "Albums",
+                        "playlists" to "Playlists",
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(filterChips) { (key, label) ->
+                            SpotifyPill(label = label, selected = searchTab == key, onClick = { searchTab = key })
                         }
                     }
-                    if ((searchTab == "top" || searchTab == "artists") && res.artists.isNotEmpty()) {
-                        item { SectionHeader("Artists") }
-                        item { CardRow(res.artists.take(12), vm::openCard) }
-                    }
-                    if ((searchTab == "top" || searchTab == "albums") && res.albums.isNotEmpty()) {
-                        item { SectionHeader("Albums") }
-                        item { CardRow(res.albums.take(12), vm::openCard) }
-                    }
-                    if ((searchTab == "top" || searchTab == "playlists") && res.playlists.isNotEmpty()) {
-                        item { SectionHeader("Playlists") }
-                        item { CardRow(res.playlists.take(12), vm::openCard) }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    ) {
+                        if (searchTab == "top") {
+                            // Modern Android Spotify unified vertical search rows (Artist -> Top songs -> Albums -> Playlists)
+                            res.artists.take(2).forEach { artist ->
+                                item(key = "top_art_${artist.uri}") {
+                                    SearchEntityRow(
+                                        card = artist,
+                                        subtitle = "Artist",
+                                        verified = true,
+                                        saved = false,
+                                        showSave = false,
+                                        onClick = {
+                                            vm.saveRecentSearch(cardToRecent(artist))
+                                            vm.openCard(artist)
+                                        },
+                                        onToggleSave = {},
+                                    )
+                                }
+                            }
+                            itemsIndexed(res.tracks.take(10), key = { idx, t -> "top_tr_${t.uri}_$idx" }) { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    active = activeTrackUri == track.uri,
+                                    isPlaying = player.isPlaying,
+                                    liked = ui.likedTracks[track.uri] == true,
+                                    onClick = {
+                                        vm.saveRecentSearch(trackToRecent(track))
+                                        vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx)
+                                    },
+                                    onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                                )
+                            }
+                            res.albums.take(4).forEach { album ->
+                                item(key = "top_alb_${album.uri}") {
+                                    SearchEntityRow(
+                                        card = album,
+                                        subtitle = if (album.subtitle.isNotBlank()) "Album • ${album.subtitle}" else "Album",
+                                        verified = false,
+                                        saved = ui.savedCollections[album.uri] == true,
+                                        showSave = true,
+                                        onClick = {
+                                            vm.saveRecentSearch(cardToRecent(album))
+                                            vm.openCard(album)
+                                        },
+                                        onToggleSave = { vm.toggleSaveCollection(album.uri) },
+                                    )
+                                }
+                            }
+                            res.playlists.take(4).forEach { pl ->
+                                item(key = "top_pl_${pl.uri}") {
+                                    SearchEntityRow(
+                                        card = pl,
+                                        subtitle = "Playlist",
+                                        verified = false,
+                                        saved = ui.savedCollections[pl.uri] == true,
+                                        showSave = true,
+                                        onClick = {
+                                            vm.saveRecentSearch(cardToRecent(pl))
+                                            vm.openCard(pl)
+                                        },
+                                        onToggleSave = { vm.toggleSaveCollection(pl.uri) },
+                                    )
+                                }
+                            }
+                        } else if (searchTab == "songs") {
+                            itemsIndexed(res.tracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    active = activeTrackUri == track.uri,
+                                    isPlaying = player.isPlaying,
+                                    liked = ui.likedTracks[track.uri] == true,
+                                    onClick = {
+                                        vm.saveRecentSearch(trackToRecent(track))
+                                        vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx)
+                                    },
+                                    onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                                )
+                            }
+                        } else if (searchTab == "artists") {
+                            itemsIndexed(res.artists, key = { idx, a -> "${a.uri}_$idx" }) { _, artist ->
+                                SearchEntityRow(
+                                    card = artist,
+                                    subtitle = "Artist",
+                                    verified = true,
+                                    saved = false,
+                                    showSave = false,
+                                    onClick = {
+                                        vm.saveRecentSearch(cardToRecent(artist))
+                                        vm.openCard(artist)
+                                    },
+                                    onToggleSave = {},
+                                )
+                            }
+                        } else if (searchTab == "albums") {
+                            itemsIndexed(res.albums, key = { idx, a -> "${a.uri}_$idx" }) { _, album ->
+                                SearchEntityRow(
+                                    card = album,
+                                    subtitle = if (album.subtitle.isNotBlank()) "Album • ${album.subtitle}" else "Album",
+                                    verified = false,
+                                    saved = ui.savedCollections[album.uri] == true,
+                                    showSave = true,
+                                    onClick = {
+                                        vm.saveRecentSearch(cardToRecent(album))
+                                        vm.openCard(album)
+                                    },
+                                    onToggleSave = { vm.toggleSaveCollection(album.uri) },
+                                )
+                            }
+                        } else if (searchTab == "playlists") {
+                            itemsIndexed(res.playlists, key = { idx, p -> "${p.uri}_$idx" }) { _, pl ->
+                                SearchEntityRow(
+                                    card = pl,
+                                    subtitle = "Playlist",
+                                    verified = false,
+                                    saved = ui.savedCollections[pl.uri] == true,
+                                    showSave = true,
+                                    onClick = {
+                                        vm.saveRecentSearch(cardToRecent(pl))
+                                        vm.openCard(pl)
+                                    },
+                                    onToggleSave = { vm.toggleSaveCollection(pl.uri) },
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun cardToRecent(c: Card) = RecentItem(
+    uri = c.uri,
+    kind = c.kind,
+    title = c.title,
+    subtitle = c.subtitle,
+    artUrl = c.artUrl,
+    color = c.color,
+    addedAt = "",
+)
+
+private fun trackToRecent(t: Track) = RecentItem(
+    uri = t.uri,
+    kind = "track",
+    title = t.title,
+    subtitle = t.artists,
+    artUrl = t.artUrl,
+    color = t.color,
+    addedAt = "",
+)
+
+@Composable
+private fun SearchEntityRow(
+    card: Card,
+    subtitle: String,
+    verified: Boolean,
+    saved: Boolean,
+    showSave: Boolean,
+    onClick: () -> Unit,
+    onToggleSave: () -> Unit,
+) {
+    val theme = LocalRustifyTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverArt(
+            url = card.artUrl,
+            round = card.round || card.kind == "artist",
+            sizeHintDp = 52,
+            radiusOverride = if (card.round || card.kind == "artist") 24.dp else 4.dp,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    card.title,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = theme.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (verified) {
+                    Icon(Icons.Rounded.Verified, contentDescription = null, tint = Color(0xFF9BF0B0), modifier = Modifier.size(16.dp))
+                }
+            }
+            Text(
+                subtitle,
+                fontSize = 13.sp,
+                color = theme.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showSave) {
+            IconButton(onClick = onToggleSave, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    if (saved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                    contentDescription = if (saved) "Saved" else "Save",
+                    tint = if (saved) theme.accent else theme.textSecondary,
+                    modifier = Modifier.size(21.dp),
+                )
             }
         }
     }
@@ -1028,7 +1433,17 @@ fun LibraryScreen(
                 pinned = true,
                 count = null,
             )
-            val gridItems = if (includeLiked) listOf(likedPlaceholder) + filtered else filtered
+            val localPlaceholder = LibraryItem(
+                uri = "rustify:local",
+                kind = "local_files",
+                name = "Local Files",
+                subtitle = if (ui.localTracks.isNotEmpty()) "${ui.localTracks.size} songs" else "On this phone",
+                artUrl = null,
+                color = null,
+                pinned = false,
+                count = ui.localTracks.size.toLong(),
+            )
+            val gridItems = if (includeLiked) listOf(likedPlaceholder, localPlaceholder) + filtered else filtered
             val rows = gridItems.chunked(3)
             items(rows.size, key = { idx -> "lib_grid_$idx" }) { rIdx ->
                 val chunk = rows[rIdx]
@@ -1042,7 +1457,10 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .pressScale(0.96f)
-                                .clickable { vm.openLibraryItem(item) },
+                                .clickable {
+                                    if (item.kind == "local_files") vm.pushDetail(DetailRoute.LocalFiles)
+                                    else vm.openLibraryItem(item)
+                                },
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (item.kind == "liked_songs") {
@@ -1055,6 +1473,17 @@ fun LibraryScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(38.dp))
+                                }
+                            } else if (item.kind == "local_files") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF0A4D2A)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = Color(0xFF1ED760), modifier = Modifier.size(38.dp))
                                 }
                             } else {
                                 CoverArt(
@@ -1124,6 +1553,39 @@ fun LibraryScreen(
                                 Icon(Icons.Rounded.PushPin, contentDescription = null, tint = theme.accent, modifier = Modifier.size(13.dp))
                                 Text("Playlist · Saved tracks", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
                             }
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.pushDetail(DetailRoute.LocalFiles) }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(if (theme.isSpotify) 4.dp else theme.coverRadius))
+                                .background(Color(0xFF0A4D2A)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = Color(0xFF1ED760), modifier = Modifier.size(26.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Local Files",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (player.contextUri == "rustify:local") theme.accent else theme.textPrimary,
+                            )
+                            Text(
+                                if (ui.localTracks.isNotEmpty()) "Playlist · ${ui.localTracks.size} songs on device"
+                                else "Playlist · Music on this phone",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.textSecondary,
+                            )
                         }
                     }
                 }

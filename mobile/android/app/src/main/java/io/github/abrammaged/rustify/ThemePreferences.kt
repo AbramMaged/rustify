@@ -13,21 +13,21 @@ enum class RustifySkin(
     Spotify(
         id = "spotify",
         label = "Spotify",
-        author = "Davidonchik",
+        author = "",
         official = true,
-        description = "Exact Android Spotify layout, pills, 2×4 shortcuts, cover gradients, and floating mini-player.",
+        description = "Android Spotify layout, pills, 2×4 shortcuts, cover gradients, and floating mini-player.",
     ),
     LiquidGlass(
         id = "liquid-glass",
         label = "Liquid Glass",
-        author = "Davidonchik",
+        author = "",
         official = true,
         description = "Clear frosted glass surfaces over the blurred cover of the playing song.",
     ),
     AppleMusic(
         id = "apple-music",
         label = "Apple Music",
-        author = "Glongq",
+        author = "",
         official = false,
         description = "Large rounded covers, album-tinted pages, capsule mini-player, and dark or light mode.",
     );

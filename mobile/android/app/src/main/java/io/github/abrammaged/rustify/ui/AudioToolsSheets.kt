@@ -99,12 +99,17 @@ fun TransposeTempoSheet(
     var tempoForAll by remember { mutableStateOf(extras.paceAll != 1f || extras.paceAllBpm != null) }
 
     val activeSemitones = if (transposeForAll) extras.transposeAll else extras.transposeSong
+    val parsedOwnKey = remember(tempo?.key) { KeyTheory.parse(tempo?.key.orEmpty()) }
     val (keyTitle, camelot) = remember(tempo?.key, activeSemitones) {
         KeyTheory.format(tempo?.key.orEmpty(), activeSemitones)
     }
-    val basePitchClass = remember(tempo?.key) { KeyTheory.parse(tempo?.key.orEmpty())?.pitchClass ?: 0 }
+    val basePitchClass = parsedOwnKey?.pitchClass ?: 0
     val activePitchClass = remember(basePitchClass, activeSemitones) {
         ((basePitchClass + activeSemitones) % 12 + 12) % 12
+    }
+    val camelotBadgeColor = remember(camelot, tempo?.color, activeSemitones) {
+        if (camelot.isEmpty()) theme.accent
+        else KeyTheory.camelotColor(camelot, if (activeSemitones == 0) tempo?.color else null)
     }
 
     ModalBottomSheet(
@@ -157,9 +162,9 @@ fun TransposeTempoSheet(
                                 )
                                 Text(
                                     when {
+                                        parsedOwnKey == null -> "The key of this song is not known"
                                         activeSemitones == 0 -> "As recorded"
-                                        activeSemitones > 0 -> "+$activeSemitones semitones"
-                                        else -> "$activeSemitones semitones"
+                                        else -> "Recorded in ${KeyTheory.nameOf(parsedOwnKey)}"
                                     },
                                     fontSize = 13.5.sp,
                                     color = Color(0x99FFFFFF),
@@ -167,34 +172,37 @@ fun TransposeTempoSheet(
                             }
                             if (camelot.isNotEmpty()) {
                                 Surface(
-                                    color = theme.accent,
+                                    color = camelotBadgeColor,
                                     shape = RoundedCornerShape(6.dp),
                                 ) {
                                     Text(
                                         camelot,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = theme.ink,
+                                        color = Color.Black,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
                             }
                         }
 
-                        Spacer(Modifier.height(16.dp))
+                        if (parsedOwnKey != null) {
+                            Spacer(Modifier.height(16.dp))
 
-                        DesktopSplitOctavePiano(
-                            activePitchClass = activePitchClass,
-                            accent = theme.accent,
-                            onSelectPitchClass = { targetPc ->
-                                val delta = KeyTheory.shortestDelta(basePitchClass, targetPc)
-                                if (transposeForAll) {
-                                    vm.setTranspose(all = delta)
-                                } else {
-                                    vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = delta)
-                                }
-                            },
-                        )
+                            DesktopSplitOctavePiano(
+                                ownPitchClass = basePitchClass,
+                                activePitchClass = activePitchClass,
+                                accent = theme.accent,
+                                onSelectPitchClass = { targetPc ->
+                                    val delta = KeyTheory.shortestDelta(basePitchClass, targetPc)
+                                    if (transposeForAll) {
+                                        vm.setTranspose(all = delta)
+                                    } else {
+                                        vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = delta)
+                                    }
+                                },
+                            )
+                        }
 
                         Spacer(Modifier.height(16.dp))
 
@@ -375,6 +383,7 @@ fun TransposeTempoSheet(
  */
 @Composable
 private fun DesktopSplitOctavePiano(
+    ownPitchClass: Int,
     activePitchClass: Int,
     accent: Color,
     onSelectPitchClass: (Int) -> Unit,
@@ -384,7 +393,6 @@ private fun DesktopSplitOctavePiano(
     val keyGap = 2.dp
     val groupGap = 6.dp
     val activeFill = Color(0xFFF3B7B2).let { soft ->
-        // Blend softly with theme accent so it always harmonizes with the chosen color theme
         androidx.compose.ui.graphics.lerp(soft, accent, 0.55f)
     }
 
@@ -405,6 +413,7 @@ private fun DesktopSplitOctavePiano(
                     WhitePianoKey(
                         width = whiteW,
                         active = activePitchClass == pc,
+                        isOriginal = ownPitchClass == pc,
                         activeFill = activeFill,
                         onClick = { onSelectPitchClass(pc) },
                     )
@@ -417,6 +426,7 @@ private fun DesktopSplitOctavePiano(
                     WhitePianoKey(
                         width = whiteW,
                         active = activePitchClass == pc,
+                        isOriginal = ownPitchClass == pc,
                         activeFill = activeFill,
                         onClick = { onSelectPitchClass(pc) },
                     )
@@ -434,6 +444,7 @@ private fun DesktopSplitOctavePiano(
         )
         blackOffsets.forEach { (pc, xOff) ->
             val active = activePitchClass == pc
+            val isOriginal = ownPitchClass == pc
             Box(
                 modifier = Modifier
                     .offset(x = xOff)
@@ -451,12 +462,12 @@ private fun DesktopSplitOctavePiano(
                     .padding(bottom = 8.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                if (active) {
+                if (isOriginal) {
                     Box(
                         Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF141418)),
+                            .background(if (active) Color(0xFF141418) else Color.White),
                     )
                 }
             }
@@ -468,6 +479,7 @@ private fun DesktopSplitOctavePiano(
 private fun WhitePianoKey(
     width: androidx.compose.ui.unit.Dp,
     active: Boolean,
+    isOriginal: Boolean,
     activeFill: Color,
     onClick: () -> Unit,
 ) {
@@ -481,12 +493,12 @@ private fun WhitePianoKey(
             .padding(bottom = 11.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        if (active) {
+        if (isOriginal) {
             Box(
                 Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF15141A)),
+                    .background(if (active) Color(0xFF15141A) else Color(0xFF4B4957)),
             )
         }
     }

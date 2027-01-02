@@ -406,6 +406,8 @@ data class PlayerSnapshot(
     val error: String?,
     val notice: String?,
     val upcoming: List<UpcomingItem>,
+    val isRemote: Boolean = false,
+    val remoteDeviceName: String? = null,
 ) {
     companion object {
         fun empty() = PlayerSnapshot(
@@ -433,6 +435,8 @@ data class PlayerSnapshot(
             error = null,
             notice = null,
             upcoming = emptyList(),
+            isRemote = false,
+            remoteDeviceName = null,
         )
 
         fun fromJson(o: JSONObject): PlayerSnapshot {
@@ -469,6 +473,8 @@ data class PlayerSnapshot(
                 error = o.optStringOrNull("error"),
                 notice = o.optStringOrNull("notice"),
                 upcoming = upcoming,
+                isRemote = o.optBoolean("is_remote", false),
+                remoteDeviceName = o.optStringOrNull("remote_device_name"),
             )
         }
     }
@@ -581,6 +587,36 @@ data class ConnectState(
 }
 
 @Immutable
+data class SavedEqPreset(
+    val name: String,
+    val pro: Boolean = false,
+    val gains: List<Float> = List(12) { 0f },
+    val autoPreamp: Boolean = true,
+    val preampDb: Float = 0f,
+    val effect: String = "none",
+) {
+    companion object {
+        fun fromJson(o: JSONObject): SavedEqPreset {
+            val arr = o.optJSONArray("gains") ?: JSONArray()
+            val raw = (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
+            val gains = when (raw.size) {
+                12 -> raw
+                6 -> EqConstants.expandBasicTo12(raw)
+                else -> List(12) { raw.getOrElse(it) { 0f } }
+            }
+            return SavedEqPreset(
+                name = o.optString("name", "Custom"),
+                pro = o.optBoolean("pro", false),
+                gains = gains,
+                autoPreamp = o.optBoolean("auto_preamp", true),
+                preampDb = o.optDouble("preamp_db", 0.0).toFloat(),
+                effect = o.optString("effect", "none"),
+            )
+        }
+    }
+}
+
+@Immutable
 data class AudioSettings(
     val quality: String = "auto",
     val normalize: Boolean = true,
@@ -592,6 +628,7 @@ data class AudioSettings(
     val eqPreampDb: Float = 0f,
     val eqEffect: String = "none",
     val eqPreset: String = "Flat",
+    val savedPresets: List<SavedEqPreset> = emptyList(),
 ) {
     companion object {
         fun fromJson(o: JSONObject): AudioSettings {
@@ -602,6 +639,8 @@ data class AudioSettings(
                 6 -> EqConstants.expandBasicTo12(raw)
                 else -> List(12) { raw.getOrElse(it) { 0f } }
             }
+            val savedArr = o.optJSONArray("saved_presets") ?: JSONArray()
+            val saved = (0 until savedArr.length()).map { SavedEqPreset.fromJson(savedArr.getJSONObject(it)) }
             return AudioSettings(
                 quality = o.optString("quality", "auto"),
                 normalize = o.optBoolean("normalize", true),
@@ -613,6 +652,7 @@ data class AudioSettings(
                 eqPreampDb = o.optDouble("eq_preamp_db", 0.0).toFloat(),
                 eqEffect = o.optString("eq_effect", "none"),
                 eqPreset = o.optString("eq_preset", "Flat"),
+                savedPresets = saved,
             )
         }
     }
@@ -754,6 +794,16 @@ data class RecentItem(
     val color: Int?,
     val addedAt: String,
 ) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("uri", uri)
+        put("kind", kind)
+        put("title", title)
+        put("subtitle", subtitle)
+        if (artUrl != null) put("art_url", artUrl)
+        if (color != null) put("color", color)
+        put("added_at", addedAt)
+    }
+
     companion object {
         fun fromJson(o: JSONObject) = RecentItem(
             uri = o.optString("uri"),

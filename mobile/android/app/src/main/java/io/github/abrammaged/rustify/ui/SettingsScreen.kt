@@ -273,8 +273,11 @@ fun SettingsScreen(
                 SettingsLinkRow(
                     icon = Icons.Rounded.FolderOpen,
                     title = "Local music & exported songs",
-                    subtitle = "${ui.localTracks.size} local files · Tap to scan Music/Rustify & Downloads",
-                    onClick = onScanLocal,
+                    subtitle = "${ui.localTracks.size} local files · Open & scan device audio",
+                    onClick = {
+                        vm.pushDetail(DetailRoute.LocalFiles)
+                        if (ui.localTracks.isEmpty()) onScanLocal()
+                    },
                 )
                 Text(
                     "Exports to Music/Rustify (survives uninstall on Android 10+)",

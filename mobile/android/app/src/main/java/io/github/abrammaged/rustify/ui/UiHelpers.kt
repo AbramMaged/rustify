@@ -1,5 +1,8 @@
 package io.github.abrammaged.rustify.ui
 
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -41,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,9 +70,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import coil.size.Precision
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -460,10 +469,124 @@ fun formatBytes(bytes: Long): String = when {
 }
 
 /**
- * Musical key + Camelot notation helper matching desktop Rustify's Transpose piano popup.
+ * Fast cached dominant cover-art color extractor matching desktop Rustify's `cover_color`
+ * (extracts a vivid accent directly from the album bitmap when Spotify's `track.color` is null).
+ */
+private val coverColorCache = LruCache<String, Int>(64)
+
+@Composable
+fun rememberCoverColor(artUrl: String?, fallbackRgb: Int?): Color? {
+    val context = LocalContext.current
+    val initial = remember(artUrl, fallbackRgb) {
+        if (fallbackRgb != null) Color(fallbackRgb or 0xFF000000.toInt())
+        else artUrl?.let { coverColorCache.get(it) }?.let { Color(it) }
+    }
+    var extracted by remember(artUrl, fallbackRgb) { mutableStateOf(initial) }
+
+    LaunchedEffect(artUrl, fallbackRgb) {
+        if (artUrl.isNullOrBlank()) {
+            extracted = fallbackRgb?.let { Color(it or 0xFF000000.toInt()) }
+            return@LaunchedEffect
+        }
+        val cached = coverColorCache.get(artUrl)
+        if (cached != null) {
+            extracted = Color(cached)
+            return@LaunchedEffect
+        }
+        val sampled = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(artUrl)
+                    .size(48, 48)
+                    .allowHardware(false)
+                    .build()
+                val res = Coil.imageLoader(context).execute(req)
+                val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                extractDominantCoverArgb(bmp)
+            }.getOrNull()
+        }
+        if (sampled != null) {
+            coverColorCache.put(artUrl, sampled)
+            extracted = Color(sampled)
+        } else if (fallbackRgb != null) {
+            extracted = Color(fallbackRgb or 0xFF000000.toInt())
+        }
+    }
+    return extracted
+}
+
+/**
+ * Computes a weighted dominant color from a small cover bitmap (favoring saturated mid-tone
+ * pixels like Spotify's album palette, falling back to mean RGB for monochrome covers).
+ */
+private fun extractDominantCoverArgb(bmp: Bitmap): Int {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return 0xFF535353.toInt()
+    val pixels = IntArray(w * h)
+    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+    var rW = 0.0
+    var gW = 0.0
+    var bW = 0.0
+    var wSum = 0.0
+    var rAll = 0.0
+    var gAll = 0.0
+    var bAll = 0.0
+    var nAll = 0
+    val hsv = FloatArray(3)
+    for (i in pixels.indices step 2) {
+        val px = pixels[i]
+        if ((px ushr 24) < 128) continue
+        val r = (px shr 16) and 0xFF
+        val g = (px shr 8) and 0xFF
+        val b = px and 0xFF
+        rAll += r
+        gAll += g
+        bAll += b
+        nAll += 1
+        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+        val sat = hsv[1]
+        val v = hsv[2]
+        if (v in 0.14f..0.94f && sat >= 0.18f) {
+            val weight = (0.35 + sat * 2.2) * (1.0 - abs(v - 0.56f) * 0.7)
+            rW += r * weight
+            gW += g * weight
+            bW += b * weight
+            wSum += weight
+        }
+    }
+    val (rf, gf, bf) = if (wSum > 0.5) {
+        Triple((rW / wSum).toInt(), (gW / wSum).toInt(), (bW / wSum).toInt())
+    } else if (nAll > 0) {
+        Triple((rAll / nAll).toInt(), (gAll / nAll).toInt(), (bAll / nAll).toInt())
+    } else {
+        Triple(83, 83, 83)
+    }
+    return android.graphics.Color.rgb(rf.coerceIn(0, 255), gf.coerceIn(0, 255), bf.coerceIn(0, 255))
+}
+
+/**
+ * Applies desktop Rustify's HSV value clamp (`spotify.rs::cover_color`) so white text stays readable.
+ */
+fun spotifyCoverTone(raw: Color, minV: Float = 0.25f, maxV: Float = 0.62f, satBoost: Float = 1.0f): Color {
+    val hsv = FloatArray(3)
+    val r = (raw.red * 255f).toInt().coerceIn(0, 255)
+    val g = (raw.green * 255f).toInt().coerceIn(0, 255)
+    val b = (raw.blue * 255f).toInt().coerceIn(0, 255)
+    android.graphics.Color.RGBToHSV(r, g, b, hsv)
+    hsv[1] = (hsv[1] * satBoost).coerceIn(0f, 0.92f)
+    hsv[2] = hsv[2].coerceIn(minV, maxV)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+/**
+ * Musical key + Camelot notation helper matching desktop Rustify's `transpose.rs::MusicKey`.
+ * Supports both Spotify Camelot codes (`"8A"`, `"5B"`) and note names (`"A minor"`, `"Eb major"`).
  */
 object KeyTheory {
-    private val NOTE_NAMES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+    private val MAJOR_NOTES = listOf("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+    private val MINOR_NOTES = listOf("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B")
     private val CAMELOT_MAJOR = listOf("8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B")
     private val CAMELOT_MINOR = listOf("5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A")
 
@@ -472,6 +595,16 @@ object KeyTheory {
     fun parse(raw: String): ParsedKey? {
         val s = raw.trim()
         if (s.isEmpty()) return null
+        val upper = s.uppercase()
+        if (upper.length in 2..3 && (upper.endsWith("A") || upper.endsWith("B"))) {
+            val minor = upper.endsWith("A")
+            val num = upper.dropLast(1).toIntOrNull()
+            if (num != null && num in 1..12) {
+                val home = if (minor) 9 else 0
+                val root = ((home + 7 * (num - 8)) % 12 + 12) % 12
+                return ParsedKey(root, minor)
+            }
+        }
         val minor = s.endsWith("m") || s.contains("minor", ignoreCase = true) || s.contains("min", ignoreCase = true)
         val head = s.replace("minor", "", true)
             .replace("major", "", true)
@@ -481,29 +614,42 @@ object KeyTheory {
             .removeSuffix("m")
             .trim()
         val pc = when (head.uppercase()) {
-            "C", "B#" -> 0
+            "C", "B#", "B♯" -> 0
             "C#", "DB", "C♯", "D♭" -> 1
             "D" -> 2
             "D#", "EB", "D♯", "E♭" -> 3
-            "E", "FB" -> 4
-            "F", "E#" -> 5
+            "E", "FB", "F♭" -> 4
+            "F", "E#", "E♯" -> 5
             "F#", "GB", "F♯", "G♭" -> 6
             "G" -> 7
             "G#", "AB", "G♯", "A♭" -> 8
             "A" -> 9
             "A#", "BB", "A♯", "B♭" -> 10
-            "B", "CB" -> 11
+            "B", "CB", "C♭" -> 11
             else -> return null
         }
         return ParsedKey(pc, minor)
     }
 
+    fun nameOf(parsed: ParsedKey): String {
+        val notes = if (parsed.minor) MINOR_NOTES else MAJOR_NOTES
+        return "${notes[parsed.pitchClass]} ${if (parsed.minor) "minor" else "major"}"
+    }
+
     fun format(raw: String, semitones: Int): Pair<String, String> {
         val parsed = parse(raw) ?: return (if (semitones == 0) "Key" else "%+d st".format(semitones)) to ""
         val shifted = ((parsed.pitchClass + semitones) % 12 + 12) % 12
-        val name = "${NOTE_NAMES[shifted]} ${if (parsed.minor) "minor" else "major"}"
+        val shiftedKey = ParsedKey(shifted, parsed.minor)
         val camelot = if (parsed.minor) CAMELOT_MINOR[shifted] else CAMELOT_MAJOR[shifted]
-        return name to camelot
+        return nameOf(shiftedKey) to camelot
+    }
+
+    /** Exact desktop Camelot wheel badge color (`mixer.rs::key_chip`): Spotify hex or HSV(place / 12, 0.45, 1.0). */
+    fun camelotColor(camelot: String, spotifyRgb: Int?): Color {
+        if (spotifyRgb != null) return Color(spotifyRgb or 0xFF000000.toInt())
+        val place = camelot.trimEnd('A', 'B', 'a', 'b').toFloatOrNull() ?: 0f
+        val hue = ((place / 12f) * 360f) % 360f
+        return Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 0.45f, 1.0f)))
     }
 
     fun shortestDelta(basePitchClass: Int, targetPitchClass: Int): Int {

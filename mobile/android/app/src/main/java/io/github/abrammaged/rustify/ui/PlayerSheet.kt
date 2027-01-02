@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -138,16 +139,17 @@ fun MiniPlayerBar(
     val track = player.nowPlaying ?: return
     val coverStrength = theme.appearance.coverColorStrength
     val reduce = theme.appearance.reduceMotion
+    val coverRaw = rememberCoverColor(track.artUrl, track.color)
 
-    val targetColor = remember(track.color, theme, coverStrength) {
+    val targetColor = remember(coverRaw, theme, coverStrength) {
         when (theme.skin) {
             RustifySkin.LiquidGlass -> theme.surfaceHigh
             RustifySkin.AppleMusic -> if (theme.isLight) Color(0xF5FFFFFF) else Color(0xF2262629)
             RustifySkin.Spotify -> {
                 val base = Color(0xFF282828)
-                val raw = track.color?.let { Color(it or 0xFF000000.toInt()) }
-                if (raw != null && coverStrength > 0.01f) {
-                    lerp(base, lerp(raw, Color(0xFF141414), 0.34f), coverStrength)
+                if (coverRaw != null && coverStrength > 0.01f) {
+                    val toned = spotifyCoverTone(coverRaw, minV = 0.28f, maxV = 0.48f, satBoost = 1.05f)
+                    lerp(base, toned, coverStrength)
                 } else base
             }
         }
@@ -231,7 +233,12 @@ fun MiniPlayerBar(
                         fontWeight = FontWeight.Bold,
                         color = primaryText,
                         maxLines = 1,
-                        modifier = if (reduce) Modifier else Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                        modifier = if (reduce) Modifier else Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 2200,
+                            repeatDelayMillis = 3000,
+                            spacing = MarqueeSpacing(36.dp),
+                        ),
                     )
                     if (connect.connected && activeDevice != null) {
                         Row(
@@ -363,10 +370,11 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
         vm.setLyricsVisible(false)
     }
 
-    val targetTopColor = remember(track.color, theme, appearance.coverColorStrength) {
-        val raw = track.color?.let { Color(it or 0xFF000000.toInt()) }
-        if (raw != null && appearance.coverColorStrength > 0.01f) {
-            lerp(Color(0xFF1F1F1F), lerp(raw, Color(0xFF0A0A0A), 0.22f), appearance.coverColorStrength)
+    val coverRaw = rememberCoverColor(track.artUrl, track.color)
+    val targetTopColor = remember(coverRaw, theme, appearance.coverColorStrength) {
+        if (coverRaw != null && appearance.coverColorStrength > 0.01f) {
+            val toned = spotifyCoverTone(coverRaw, minV = 0.25f, maxV = 0.58f, satBoost = 1.05f)
+            lerp(Color(0xFF1F1F1F), toned, appearance.coverColorStrength)
         } else {
             lerp(theme.bgTop, theme.accent, 0.22f)
         }
@@ -546,7 +554,12 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 maxLines = 1,
-                                modifier = if (reduce) Modifier else Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                                modifier = if (reduce) Modifier else Modifier.basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 2200,
+                                    repeatDelayMillis = 3000,
+                                    spacing = MarqueeSpacing(40.dp),
+                                ),
                             )
                             Text(
                                 text = track.artists,
@@ -705,22 +718,32 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                         }
                     }
 
-                    // Subtle Rustify Audio & DSP pills right below the fold (Codec, BPM·Key, Mix, Sleep)
+                    // Subtle Rustify Audio & DSP pills right below the fold (Codec, BPM + colored Camelot Key chip like desktop, Mix, Sleep)
                     val extras = ui.playbackExtras
                     val tempo = ui.currentTempo
                     val effSemitones = if (extras.transposeSong != 0) extras.transposeSong else extras.transposeAll
                     val (_, camelot) = KeyTheory.format(tempo?.key.orEmpty(), effSemitones)
                     val bpmText = tempo?.bpm?.takeIf { it > 0f }?.let { "${(it * player.pace).roundToInt()} BPM" }
-                    val keyLabel = listOfNotNull(bpmText, camelot.takeIf { it.isNotEmpty() })
-                        .joinToString(" · ")
-                        .ifBlank { if (track.uri.startsWith("spotify:episode:")) "${"%.1f".format(player.pace)}×" else "Scale / BPM" }
+                    val camelotBg = if (camelot.isNotEmpty()) {
+                        KeyTheory.camelotColor(camelot, if (effSemitones == 0) tempo?.color else null)
+                    } else null
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (player.formatLabel.isNotBlank()) {
+                        if (player.isRemote && !player.remoteDeviceName.isNullOrBlank()) {
+                            Surface(color = theme.accent.copy(alpha = 0.22f), shape = CircleShape) {
+                                Text(
+                                    "Controlling ${player.remoteDeviceName}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        } else if (player.formatLabel.isNotBlank()) {
                             Surface(color = Color(0x20FFFFFF), shape = CircleShape) {
                                 Text(
                                     player.formatLabel,
@@ -736,13 +759,29 @@ fun FullPlayerOverlay(ui: UiState, vm: RustifyViewModel) {
                             shape = CircleShape,
                             modifier = Modifier.pressScale(0.95f).clip(CircleShape).clickable { vm.openSheet(ActiveSheet.TransposeTempo) },
                         ) {
-                            Text(
-                                keyLabel,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (effSemitones != 0 || abs(player.pace - 1f) > 0.02f) theme.ink else Color(0xE6FFFFFF),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    bpmText ?: if (track.uri.startsWith("spotify:episode:")) "${"%.1f".format(player.pace)}×" else "Key / BPM",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (effSemitones != 0 || abs(player.pace - 1f) > 0.02f) theme.ink else Color(0xE6FFFFFF),
+                                )
+                                if (camelotBg != null) {
+                                    Surface(color = camelotBg, shape = RoundedCornerShape(4.dp)) {
+                                        Text(
+                                            camelot,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.Black,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Surface(
                             color = if (extras.mixEnabled) theme.accent else Color(0x20FFFFFF),

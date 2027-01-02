@@ -1,5 +1,6 @@
 package io.github.abrammaged.rustify.ui
 
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -209,20 +210,61 @@ val RustifySansFamily = FontFamily(
     Font(R.font.rustify_sans_regular, FontWeight.Medium),
     Font(R.font.rustify_sans_bold, FontWeight.SemiBold),
     Font(R.font.rustify_sans_bold, FontWeight.Bold),
+    Font(R.font.rustify_sans_display_extrabold, FontWeight.ExtraBold),
+    Font(R.font.rustify_sans_display_extrabold, FontWeight.Black),
 )
 
 val RustifyDisplayFamily = FontFamily(
+    Font(R.font.rustify_sans_regular, FontWeight.Normal),
+    Font(R.font.rustify_sans_regular, FontWeight.Medium),
+    Font(R.font.rustify_sans_display_bold, FontWeight.SemiBold),
     Font(R.font.rustify_sans_display_bold, FontWeight.Bold),
     Font(R.font.rustify_sans_display_extrabold, FontWeight.ExtraBold),
+    Font(R.font.rustify_sans_display_extrabold, FontWeight.Black),
 )
 
 private fun buildTypography(scale: Float) = Typography(
+    displayLarge = TextStyle(
+        fontFamily = RustifyDisplayFamily,
+        fontSize = (36f * scale).sp,
+        lineHeight = (42f * scale).sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.8).sp,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = RustifyDisplayFamily,
+        fontSize = (30f * scale).sp,
+        lineHeight = (36f * scale).sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.6).sp,
+    ),
+    displaySmall = TextStyle(
+        fontFamily = RustifyDisplayFamily,
+        fontSize = (26f * scale).sp,
+        lineHeight = (32f * scale).sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = RustifyDisplayFamily,
+        fontSize = (28f * scale).sp,
+        lineHeight = (34f * scale).sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.6).sp,
+    ),
     headlineMedium = TextStyle(
         fontFamily = RustifyDisplayFamily,
         fontSize = (24f * scale).sp,
         lineHeight = (30f * scale).sp,
         fontWeight = FontWeight.ExtraBold,
         letterSpacing = (-0.5).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = RustifyDisplayFamily,
+        fontSize = (20f * scale).sp,
+        lineHeight = (26f * scale).sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = RustifyDisplayFamily,
@@ -237,16 +279,46 @@ private fun buildTypography(scale: Float) = Typography(
         lineHeight = (22f * scale).sp,
         fontWeight = FontWeight.Bold,
     ),
+    titleSmall = TextStyle(
+        fontFamily = RustifySansFamily,
+        fontSize = (14f * scale).sp,
+        lineHeight = (20f * scale).sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = RustifySansFamily,
+        fontSize = (15f * scale).sp,
+        lineHeight = (21f * scale).sp,
+        fontWeight = FontWeight.Normal,
+    ),
     bodyMedium = TextStyle(
         fontFamily = RustifySansFamily,
         fontSize = (14f * scale).sp,
         lineHeight = (20f * scale).sp,
         fontWeight = FontWeight.Normal,
     ),
+    bodySmall = TextStyle(
+        fontFamily = RustifySansFamily,
+        fontSize = (12.5f * scale).sp,
+        lineHeight = (18f * scale).sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = RustifySansFamily,
+        fontSize = (14f * scale).sp,
+        lineHeight = (18f * scale).sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
     labelMedium = TextStyle(
         fontFamily = RustifySansFamily,
         fontSize = (12f * scale).sp,
         lineHeight = (16f * scale).sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = RustifySansFamily,
+        fontSize = (11f * scale).sp,
+        lineHeight = (14f * scale).sp,
         fontWeight = FontWeight.Medium,
     ),
 )
@@ -296,7 +368,11 @@ fun RustifyTheme(
         MaterialTheme(
             colorScheme = scheme,
             typography = typography,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalTextStyle provides typography.bodyLarge,
+                content = content,
+            )
+        }
     }
 }

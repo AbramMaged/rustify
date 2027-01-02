@@ -58,7 +58,7 @@ pub fn parse_css_theme(id: &str, css: &str) -> ColorThemeDto {
     let mut base = default_theme();
     base.id = id.into();
     base.name = id.replace('-', " ");
-    base.author = "Davidonchik".into();
+    base.author.clear();
     base.description.clear();
 
     let mut vars: HashMap<String, String> = HashMap::new();
@@ -67,7 +67,10 @@ pub fn parse_css_theme(id: &str, css: &str) -> ColorThemeDto {
         if let Some(v) = line.strip_prefix("@name ") {
             base.name = v.trim().into();
         } else if let Some(v) = line.strip_prefix("@author ") {
-            base.author = v.trim().into();
+            let trimmed = v.trim();
+            if !trimmed.eq_ignore_ascii_case("davidonchik") {
+                base.author = trimmed.into();
+            }
         } else if let Some(v) = line.strip_prefix("@description ") {
             base.description = v.trim().into();
         } else if line.starts_with("--") {

@@ -10,7 +10,7 @@
 //! 2. Live Spotify Connect via Dealer WebSocket + `connect-state/v1` (`DeviceType::SMARTPHONE`)
 //!    so Rustify Android shows up in Spotify on PC/web/other devices and supports playback transfer.
 
-use crate::dto::{ConnectDeviceDto, ConnectStateDto};
+use crate::dto::{ConnectDeviceDto, ConnectStateDto, PlayerSnapshotDto, TrackDto, UpcomingDto};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use protobuf::{Message, MessageField};
@@ -91,7 +91,98 @@ type ConnectResult<T> = std::result::Result<T, &'static str>;
 
 enum OutgoingReq {
     Refresh,
-    Transfer { to_device_id: String },
+    Transfer {
+        from_device_id: String,
+        to_device_id: String,
+        paused: bool,
+    },
+    Command {
+        target: String,
+        command: Value,
+    },
+    Volume {
+        target: String,
+        raw: u32,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+struct RemotePlaybackView {
+    active_device_id: String,
+    active_device_name: String,
+    volume: f32,
+    context_uri: String,
+    context_label: String,
+    now_playing: Option<TrackDto>,
+    upcoming: Vec<UpcomingDto>,
+    is_playing: bool,
+    is_paused: bool,
+    is_buffering: bool,
+    timestamp_ms: i64,
+    position_ms: i64,
+    duration_ms: u64,
+    playback_speed: f64,
+    shuffle: bool,
+    repeat_context: bool,
+    repeat_track: bool,
+}
+
+impl RemotePlaybackView {
+    fn position_at(&self, now_ms: u64) -> u64 {
+        let mut pos = self.position_ms.max(0) as u64;
+        if self.is_playing && !self.is_paused && !self.is_buffering && self.timestamp_ms > 0 {
+            let elapsed = now_ms.saturating_sub(self.timestamp_ms as u64);
+            let speed = if self.playback_speed > 0.0 { self.playback_speed } else { 1.0 };
+            pos = pos.saturating_add((elapsed as f64 * speed) as u64);
+        }
+        if self.duration_ms > 0 {
+            pos.min(self.duration_ms)
+        } else {
+            pos
+        }
+    }
+
+    fn to_snapshot(&self) -> Option<PlayerSnapshotDto> {
+        let track = self.now_playing.clone()?;
+        let now = timestamp_ms();
+        let is_active_playing = self.is_playing && !self.is_paused;
+        let repeat = if self.repeat_track {
+            "track"
+        } else if self.repeat_context {
+            "context"
+        } else {
+            "off"
+        };
+        Some(PlayerSnapshotDto {
+            signed_in: true,
+            now_playing: Some(track),
+            context_uri: self.context_uri.clone(),
+            context_label: self.context_label.clone(),
+            is_playing: is_active_playing && !self.is_buffering,
+            is_on: is_active_playing || self.is_buffering,
+            paused: self.is_paused || !self.is_playing,
+            audio_loading: self.is_buffering,
+            position_ms: self.position_at(now),
+            duration_ms: self.duration_ms,
+            volume: self.volume,
+            shuffle: self.shuffle,
+            smart_shuffle: false,
+            auto_advance: true,
+            autoplay: true,
+            repeat: repeat.into(),
+            pace: 1.0,
+            ab_a_ms: None,
+            ab_b_ms: None,
+            format_label: String::new(),
+            sample_rate: 0,
+            error: None,
+            notice: None,
+            upcoming: self.upcoming.clone(),
+            is_remote: true,
+            remote_device_name: (!self.active_device_name.is_empty())
+                .then(|| self.active_device_name.clone()),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -107,6 +198,7 @@ pub struct ConnectHandle {
     private: Arc<AtomicBool>,
     outgoing: mpsc::UnboundedSender<OutgoingReq>,
     state: watch::Receiver<ConnectStateDto>,
+    remote: Arc<RwLock<Option<RemotePlaybackView>>>,
     device_id: String,
 }
 
@@ -137,6 +229,7 @@ impl ConnectHandle {
             devices: Vec::new(),
         };
         let (st_tx, st_rx) = watch::channel(init_state);
+        let remote = Arc::new(RwLock::new(None));
 
         // 1. Always-on play history, Recently Played, and presence reporter while Connect is enabled.
         let ev_session = session.clone();
@@ -157,6 +250,7 @@ impl ConnectHandle {
         };
         let loop_id = device_id.clone();
         let loop_priv = private.clone();
+        let loop_remote = remote.clone();
         rt.spawn(async move {
             run_connect_loop(
                 session,
@@ -167,6 +261,7 @@ impl ConnectHandle {
                 loop_priv,
                 out_rx,
                 st_tx,
+                loop_remote,
                 on_change,
             )
             .await;
@@ -177,6 +272,7 @@ impl ConnectHandle {
             private,
             outgoing: out_tx,
             state: st_rx,
+            remote,
             device_id,
         }
     }
@@ -189,6 +285,29 @@ impl ConnectHandle {
         dto
     }
 
+    /// Returns the active remote Connect device ID (e.g. desktop PC) when Connect is online,
+    /// local playback isn't active, and another device owns the cluster.
+    pub fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
+        if !*self.enabled.borrow() || local.is_playing() || local.audio_loading {
+            return None;
+        }
+        let st = self.state.borrow();
+        if !st.connected || st.active_device_id.is_empty() || st.active_device_id == self.device_id {
+            return None;
+        }
+        Some(st.active_device_id.clone())
+    }
+
+    pub fn remote_snapshot(&self, local: &PlayerState) -> Option<PlayerSnapshotDto> {
+        let target = self.active_remote_id(local)?;
+        let guard = self.remote.read().ok()?;
+        let view = guard.as_ref()?;
+        if view.active_device_id != target {
+            return None;
+        }
+        view.to_snapshot()
+    }
+
     pub fn set_options(&self, enabled: bool, private_session: bool) {
         self.private.store(private_session, Ordering::Relaxed);
         let _ = self.enabled.send(enabled);
@@ -198,12 +317,147 @@ impl ConnectHandle {
         let _ = self.outgoing.send(OutgoingReq::Refresh);
     }
 
-    pub fn transfer_to(&self, device_id: String) -> Result<(), String> {
+    fn send_remote_cmd(&self, target: &str, command: Value) -> Result<(), String> {
         if !*self.enabled.borrow() {
             return Err("Spotify Connect is turned off".into());
         }
+        if target.is_empty() {
+            return Err("No active remote device".into());
+        }
         self.outgoing
-            .send(OutgoingReq::Transfer { to_device_id: device_id })
+            .send(OutgoingReq::Command {
+                target: target.into(),
+                command,
+            })
+            .map_err(|_| "Connect service unavailable".to_string())
+    }
+
+    pub fn set_paused(&self, target: &str, paused: bool) -> Result<(), String> {
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                let now = timestamp_ms();
+                r.position_ms = r.position_at(now) as i64;
+                r.timestamp_ms = now as i64;
+                r.is_paused = paused;
+                r.is_playing = true;
+            }
+        }
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": if paused { "pause" } else { "resume" }}),
+        )
+    }
+
+    pub fn seek(&self, target: &str, ms: u64) -> Result<(), String> {
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.position_ms = ms as i64;
+                r.timestamp_ms = timestamp_ms() as i64;
+            }
+        }
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "seek_to", "value": ms, "position": ms}),
+        )
+    }
+
+    pub fn skip(&self, target: &str, step: i8) -> Result<(), String> {
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": if step < 0 { "skip_prev" } else { "skip_next" }}),
+        )
+    }
+
+    pub fn set_shuffle(&self, target: &str, on: bool) -> Result<(), String> {
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.shuffle = on;
+            }
+        }
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "set_shuffling_context", "value": on}),
+        )
+    }
+
+    pub fn set_repeat(&self, target: &str, track: bool, context: bool) -> Result<(), String> {
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.repeat_track = track;
+                r.repeat_context = context;
+            }
+        }
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "set_repeating_track", "value": track}),
+        )?;
+        self.send_remote_cmd(
+            target,
+            json!({"endpoint": "set_repeating_context", "value": context}),
+        )
+    }
+
+    pub fn queue(&self, target: &str, uri: &str, next: bool) -> Result<(), String> {
+        self.send_remote_cmd(
+            target,
+            json!({
+                "endpoint": if next { "play_as_next_in_queue" } else { "add_to_queue" },
+                "track": { "uri": uri },
+            }),
+        )
+    }
+
+    pub fn set_volume(&self, target: &str, volume: f32) -> Result<(), String> {
+        if !*self.enabled.borrow() {
+            return Err("Spotify Connect is turned off".into());
+        }
+        if target.is_empty() {
+            return Err("No active remote device".into());
+        }
+        let clamped = volume.clamp(0.0, 1.0);
+        if let Ok(mut g) = self.remote.write() {
+            if let Some(r) = g.as_mut().filter(|r| r.active_device_id == target) {
+                r.volume = clamped;
+            }
+        }
+        let raw = (clamped * 65535.0).round() as u32;
+        self.outgoing
+            .send(OutgoingReq::Volume {
+                target: target.into(),
+                raw,
+            })
+            .map_err(|_| "Connect service unavailable".to_string())
+    }
+
+    pub fn transfer_to(&self, device_id: String, local_paused: bool) -> Result<(), String> {
+        if !*self.enabled.borrow() {
+            return Err("Spotify Connect is turned off".into());
+        }
+        let st = self.state.borrow();
+        let from = if st.active_device_id.is_empty() {
+            self.device_id.clone()
+        } else {
+            st.active_device_id.clone()
+        };
+        if from == device_id {
+            return Ok(());
+        }
+        let paused = if from == self.device_id {
+            local_paused
+        } else {
+            self.remote
+                .read()
+                .ok()
+                .and_then(|g| g.as_ref().map(|r| r.is_paused || !r.is_playing))
+                .unwrap_or(false)
+        };
+        drop(st);
+        self.outgoing
+            .send(OutgoingReq::Transfer {
+                from_device_id: from,
+                to_device_id: device_id,
+                paused,
+            })
             .map_err(|_| "Connect service unavailable".to_string())
     }
 
@@ -786,30 +1040,76 @@ impl ConnectClient {
         Cluster::parse_from_bytes(&data).map_err(|_| "Invalid cluster")
     }
 
-    async fn transfer(&self, from: &str, to: &str, paused: bool) -> ConnectResult<()> {
+    async fn json_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+    ) -> ConnectResult<()> {
         let token = self.session.token().await.map_err(|_| "Sign in again")?;
+        let resp = self
+            .http
+            .request(method, format!("{CONNECT_BASE}/{path}"))
+            .bearer_auth(&token)
+            .header("X-Spotify-Connection-Id", &self.connection)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| "Connect unavailable")?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(()),
+            401 => {
+                let _ = self.session.refresh_after_unauthorized(&token).await;
+                Err("Refreshing session")
+            }
+            403 => Err("Connect access denied"),
+            429 => Err("Rate limited"),
+            _ => Err("Connect request failed"),
+        }
+    }
+
+    async fn send_command(&self, target: &str, cmd: &Value) -> ConnectResult<()> {
+        let body = json!({
+            "command": cmd,
+            "connection_type": "CONNECT",
+            "intent_id": Uuid::new_v4().to_string(),
+        });
+        self.json_request(
+            reqwest::Method::POST,
+            &format!("player/command/from/{}/to/{target}", self.id),
+            &body,
+        )
+        .await
+    }
+
+    async fn set_volume(&self, target: &str, raw: u32) -> ConnectResult<()> {
+        let body = json!({
+            "volume": raw.min(65535),
+            "connection_type": "CONNECT",
+        });
+        self.json_request(
+            reqwest::Method::PUT,
+            &format!("connect/volume/from/{}/to/{target}", self.id),
+            &body,
+        )
+        .await
+    }
+
+    async fn transfer(&self, from: &str, to: &str, paused: bool) -> ConnectResult<()> {
         let body = json!({
             "transfer_options": {
                 "restore_paused": if paused { "pause" } else { "resume" },
                 "restore_position": "extrapolate",
             }
         });
-        let resp = self
-            .http
-            .post(format!("{CONNECT_BASE}/connect/transfer/from/{from}/to/{to}"))
-            .bearer_auth(&token)
-            .header("X-Spotify-Connection-Id", &self.connection)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| "Connect unavailable")?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            Err("Transfer failed")
-        }
+        self.json_request(
+            reqwest::Method::POST,
+            &format!("connect/transfer/from/{from}/to/{to}"),
+            &body,
+        )
+        .await
     }
 
     async fn delete_device(&self) {
@@ -904,6 +1204,7 @@ async fn run_connect_loop(
     private: Arc<AtomicBool>,
     mut outgoing: mpsc::UnboundedReceiver<OutgoingReq>,
     view: watch::Sender<ConnectStateDto>,
+    remote: Arc<RwLock<Option<RemotePlaybackView>>>,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let mut publisher = Publisher::new(&device_id, player.snapshot(), private.clone());
@@ -911,6 +1212,9 @@ async fn run_connect_loop(
 
     loop {
         if !*enabled.borrow() {
+            if let Ok(mut g) = remote.write() {
+                *g = None;
+            }
             view.send_modify(|s| {
                 s.enabled = false;
                 s.connected = false;
@@ -965,6 +1269,7 @@ async fn run_connect_loop(
             &mut enabled,
             &mut outgoing,
             &view,
+            &remote,
             &on_change,
         )
         .await;
@@ -988,14 +1293,132 @@ async fn run_connect_loop(
     }
 }
 
+fn remote_image_url(raw: &str) -> Option<String> {
+    if let Some(id) = raw.strip_prefix("spotify:image:") {
+        return Some(format!("https://i.scdn.co/image/{id}"));
+    }
+    if raw.starts_with("https://") || raw.starts_with("http://") {
+        return Some(raw.into());
+    }
+    if raw.len() >= 32 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("https://i.scdn.co/image/{raw}"));
+    }
+    None
+}
+
+fn provided_to_track_dto(pt: &ProvidedTrack, fallback_duration_ms: u64) -> Option<TrackDto> {
+    if pt.uri.is_empty() {
+        return None;
+    }
+    let meta = &pt.metadata;
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
+    };
+    let title = pick(&["title", "name", "track_name"]).unwrap_or_else(|| "Track".into());
+    let artists = pick(&["artist_name", "artist_names", "artist"]).unwrap_or_default();
+    let album_name = pick(&["album_title", "album_name"]);
+    let album_uri = if pt.album_uri.is_empty() {
+        pick(&["album_uri"])
+    } else {
+        Some(pt.album_uri.clone())
+    };
+    let artist_uri = if pt.artist_uri.is_empty() {
+        pick(&["artist_uri"])
+    } else {
+        Some(pt.artist_uri.clone())
+    };
+    let art_url = pick(&["image_xlarge_url", "image_large_url", "image_url", "image_uri", "image"])
+        .and_then(|u| remote_image_url(&u));
+    let duration_ms = pick(&["duration"])
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(fallback_duration_ms);
+    Some(TrackDto {
+        uri: pt.uri.clone(),
+        title,
+        artists,
+        artist_uri,
+        album_name,
+        album_uri,
+        duration_ms,
+        art_url,
+        color: None,
+        playable: true,
+        explicit: false,
+    })
+}
+
+fn build_remote_playback(cluster: &Cluster, local_id: &str) -> Option<RemotePlaybackView> {
+    let active_id = cluster.active_device_id.as_str();
+    if active_id.is_empty() || active_id == local_id {
+        return None;
+    }
+    let active_dev = cluster.device.get(active_id)?;
+    let ps = cluster.player_state.as_ref()?;
+    let duration_ms = ps.duration.max(0) as u64;
+    let now_playing = ps
+        .track
+        .as_ref()
+        .and_then(|t| provided_to_track_dto(t, duration_ms));
+    let context_label = ["context_description", "context_title"]
+        .into_iter()
+        .find_map(|k| {
+            ps.context_metadata
+                .get(k)
+                .or_else(|| ps.page_metadata.get(k))
+                .filter(|s| !s.is_empty())
+                .cloned()
+        })
+        .unwrap_or_else(|| shown_device_name(active_dev));
+    let upcoming: Vec<UpcomingDto> = ps
+        .next_tracks
+        .iter()
+        .filter(|t| is_playable_item_uri(&t.uri))
+        .take(25)
+        .filter_map(|t| {
+            let source = if t.provider == "queue" { "queue" } else { "context" };
+            Some(UpcomingDto {
+                source: source.into(),
+                track: provided_to_track_dto(t, 0)?,
+            })
+        })
+        .collect();
+    let opts = ps.options.as_ref();
+    Some(RemotePlaybackView {
+        active_device_id: active_id.into(),
+        active_device_name: shown_device_name(active_dev),
+        volume: (active_dev.volume.min(65535) as f32) / 65535.0,
+        context_uri: ps.context_uri.clone(),
+        context_label,
+        now_playing,
+        upcoming,
+        is_playing: ps.is_playing,
+        is_paused: ps.is_paused,
+        is_buffering: ps.is_buffering,
+        timestamp_ms: ps.timestamp,
+        position_ms: ps.position_as_of_timestamp,
+        duration_ms,
+        playback_speed: if ps.playback_speed > 0.0 { ps.playback_speed } else { 1.0 },
+        shuffle: opts.is_some_and(|o| o.shuffling_context),
+        repeat_context: opts.is_some_and(|o| o.repeating_context),
+        repeat_track: opts.is_some_and(|o| o.repeating_track),
+    })
+}
+
 fn publish_cluster_view(
     view: &watch::Sender<ConnectStateDto>,
+    remote: &Arc<RwLock<Option<RemotePlaybackView>>>,
     cluster: &Cluster,
     local_id: &str,
     status_override: Option<&str>,
     on_change: &Option<Arc<dyn Fn() + Send + Sync>>,
-) {
+) -> bool {
     let devices = cluster_to_devices(cluster, local_id);
+    let remote_view = build_remote_playback(cluster, local_id);
+    let remote_active = remote_view.is_some();
+    if let Ok(mut g) = remote.write() {
+        *g = remote_view;
+    }
     view.send_modify(|s| {
         s.connected = true;
         s.active_device_id = cluster.active_device_id.clone();
@@ -1007,6 +1430,7 @@ fn publish_cluster_view(
     if let Some(cb) = on_change {
         cb();
     }
+    remote_active
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1020,6 +1444,7 @@ async fn listen_session(
     enabled: &mut watch::Receiver<bool>,
     outgoing: &mut mpsc::UnboundedReceiver<OutgoingReq>,
     view: &watch::Sender<ConnectStateDto>,
+    remote: &Arc<RwLock<Option<RemotePlaybackView>>>,
     on_change: &Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> ConnectResult<()> {
     let reg = publisher.registration(player.snapshot().volume);
@@ -1027,8 +1452,9 @@ async fn listen_session(
     if publisher.registered(&cluster) {
         player.send(PlayerCommand::SetPaused(true));
     }
-    publish_cluster_view(
+    let mut remote_active = publish_cluster_view(
         view,
+        remote,
         &cluster,
         local_id,
         Some("Ready · Visible in Spotify"),
@@ -1058,16 +1484,27 @@ async fn listen_session(
                 match req {
                     OutgoingReq::Refresh => {
                         if let Ok(c) = client.get_cluster().await {
-                            publish_cluster_view(view, &c, local_id, None, on_change);
+                            remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
                         }
                     }
-                    OutgoingReq::Transfer { to_device_id } => {
-                        let active = view.borrow().active_device_id.clone();
-                        let from = if active.is_empty() { local_id.to_string() } else { active };
-                        let paused = player.snapshot().paused;
-                        if client.transfer(&from, &to_device_id, paused).await.is_ok() {
+                    OutgoingReq::Command { target, command } => {
+                        if client.send_command(&target, &command).await.is_ok() {
                             if let Ok(c) = client.get_cluster().await {
-                                publish_cluster_view(view, &c, local_id, None, on_change);
+                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
+                            }
+                        }
+                    }
+                    OutgoingReq::Volume { target, raw } => {
+                        if client.set_volume(&target, raw).await.is_ok() {
+                            if let Ok(c) = client.get_cluster().await {
+                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
+                            }
+                        }
+                    }
+                    OutgoingReq::Transfer { from_device_id, to_device_id, paused } => {
+                        if client.transfer(&from_device_id, &to_device_id, paused).await.is_ok() {
+                            if let Ok(c) = client.get_cluster().await {
+                                remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
                                 if publisher.observe(&c) {
                                     player.send(PlayerCommand::SetPaused(true));
                                 }
@@ -1100,18 +1537,25 @@ async fn listen_session(
                         } else {
                             "Ready · Visible in Spotify"
                         };
-                        publish_cluster_view(view, &c, local_id, Some(status), on_change);
+                        remote_active = publish_cluster_view(view, remote, &c, local_id, Some(status), on_change);
                         if publisher.observe(&c) {
                             player.send(PlayerCommand::SetPaused(true));
                         }
                     }
                     last_refresh = Instant::now();
-                } else if last_refresh.elapsed() >= Duration::from_secs(12) {
-                    last_refresh = Instant::now();
-                    if let Ok(c) = client.get_cluster().await {
-                        publish_cluster_view(view, &c, local_id, None, on_change);
-                        if publisher.observe(&c) {
-                            player.send(PlayerCommand::SetPaused(true));
+                } else {
+                    let poll_every = if remote_active {
+                        Duration::from_secs(3)
+                    } else {
+                        Duration::from_secs(12)
+                    };
+                    if last_refresh.elapsed() >= poll_every {
+                        last_refresh = Instant::now();
+                        if let Ok(c) = client.get_cluster().await {
+                            remote_active = publish_cluster_view(view, remote, &c, local_id, None, on_change);
+                            if publisher.observe(&c) {
+                                player.send(PlayerCommand::SetPaused(true));
+                            }
                         }
                     }
                 }
@@ -1135,7 +1579,7 @@ async fn listen_session(
                 };
                 if uri == "cluster" {
                     if let Ok(update) = ClusterUpdate::parse_from_bytes(&bytes) {
-                        publish_cluster_view(view, &update.cluster, local_id, None, on_change);
+                        remote_active = publish_cluster_view(view, remote, &update.cluster, local_id, None, on_change);
                         if publisher.observe(&update.cluster) {
                             player.send(PlayerCommand::SetPaused(true));
                         }

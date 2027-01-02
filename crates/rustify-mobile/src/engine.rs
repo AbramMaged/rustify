@@ -10,8 +10,8 @@ use crate::dto::{
     volume_level_to_str, AlbumDto, ApiResponse, ArtistDto, AudioSettingsDto, BrowseCardDto,
     CardDto, ConnectStateDto, DeviceCodeDto, DownloadProgressDto, GenrePageDto, HomeDto,
     LibraryDto, LoginStatusDto, LyricsDto, PlaybackExtrasDto, PlayerSnapshotDto, PlaylistDto,
-    ProfileDto, ProxyDto, RecentItemDto, SearchDto, ShowPageDto, StorageInfoDto, TrackDto,
-    TrackTempoDto,
+    ProfileDto, ProxyDto, RecentItemDto, SavedEqPresetDto, SearchDto, ShowPageDto, StorageInfoDto,
+    TrackDto, TrackTempoDto,
 };
 use crate::themes;
 use rustify_core::actions::{PlaylistPosition, RootlistPosition};
@@ -87,6 +87,8 @@ pub(crate) struct MobileAudioPrefs {
     pub eq_effect: String,
     #[serde(default = "default_preset")]
     pub eq_preset: String,
+    #[serde(default)]
+    pub eq_saved: Vec<SavedEqPresetDto>,
     #[serde(default = "default_true")]
     pub connect_enabled: bool,
     pub private_session: bool,
@@ -122,6 +124,7 @@ impl Default for MobileAudioPrefs {
             eq_preamp_db: 0.0,
             eq_effect: default_effect(),
             eq_preset: default_preset(),
+            eq_saved: Vec::new(),
             connect_enabled: true,
             private_session: false,
             smart_shuffle: false,
@@ -185,8 +188,79 @@ impl MobileAudioPrefs {
             } else {
                 self.eq_preset.clone()
             },
+            saved_presets: self.eq_saved.clone(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct MobileLastSession {
+    pub account: String,
+    pub context_uri: String,
+    pub context_label: String,
+    pub tracks: Vec<TrackDto>,
+    pub index: usize,
+    pub position_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct LocalSearchHistory {
+    pub items: Vec<RecentItemDto>,
+    pub hidden: Vec<String>,
+}
+
+fn mobile_last_session_path() -> PathBuf {
+    user_data::data_dir().join("mobile_last_session.json")
+}
+
+fn mobile_search_history_path() -> PathBuf {
+    user_data::data_dir().join("mobile_search_history.json")
+}
+
+pub(crate) fn load_last_session(path: &Path) -> Option<MobileLastSession> {
+    user_data::read_json_settings::<MobileLastSession>(path)
+        .filter(|s| !s.tracks.is_empty() && s.index < s.tracks.len())
+}
+
+pub(crate) fn save_last_session(path: &Path, session: &MobileLastSession) {
+    if let Ok(bytes) = serde_json::to_vec(session) {
+        let _ = user_data::write_settings(path, &bytes);
+    }
+}
+
+fn load_search_history(path: &Path) -> LocalSearchHistory {
+    user_data::read_json_settings(path).unwrap_or_default()
+}
+
+fn save_search_history(path: &Path, history: &LocalSearchHistory) {
+    if let Ok(bytes) = serde_json::to_vec(history) {
+        let _ = user_data::write_settings(path, &bytes);
+    }
+}
+
+pub(crate) fn merge_recent_searches(
+    local: &[RecentItemDto],
+    server: &[RecentItemDto],
+    hidden: &[String],
+) -> Vec<RecentItemDto> {
+    let hidden_set: std::collections::HashSet<&str> = hidden.iter().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in local.iter().chain(server.iter()) {
+        if item.uri.is_empty()
+            || hidden_set.contains(item.uri.as_str())
+            || !seen.insert(item.uri.clone())
+        {
+            continue;
+        }
+        out.push(item.clone());
+        if out.len() >= 50 {
+            break;
+        }
+    }
+    out
 }
 
 pub(crate) fn load_mobile_audio_prefs(path: &Path) -> MobileAudioPrefs {
@@ -241,6 +315,11 @@ pub enum Command {
     Recents,
     WhatsNew,
     Search { query: String },
+    RecentSearches,
+    SaveRecentSearch { item: RecentItemDto },
+    RemoveRecentSearch { uri: String },
+    ClearRecentSearches,
+    SaveSession,
     Library,
     LikedSongs,
     Playlist { uri: String },
@@ -285,6 +364,9 @@ pub enum Command {
         #[serde(default)]
         pro: Option<bool>,
     },
+    EqResponse,
+    SaveEqPreset { name: String },
+    DeleteEqPreset { name: String },
     SetAudioQuality { quality: String },
     SetDownloadQuality { quality: String },
     SetNormalize { enabled: bool, level: String },
@@ -377,6 +459,7 @@ pub enum Command {
     },
     RefreshDevices,
     TransferPlayback { device_id: String },
+    SetRemoteVolume { device_id: String, volume: f32 },
 }
 
 struct SignedIn {
@@ -431,15 +514,89 @@ impl MobileEngine {
     }
 
     /// Cheap snapshot of current playback state for UI & MediaSession.
+    /// Mirrors active remote Spotify Connect devices (like desktop PC) when local isn't playing.
     /// Clears the one-shot notifier latch before reading so future transport changes still wake Android.
     pub fn snapshot(&self) -> PlayerSnapshotDto {
         let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(s) => {
                 s.player.acknowledge_playback_change();
-                PlayerSnapshotDto::from_state(&s.player.snapshot())
+                let local = s.player.snapshot();
+                if let Some(remote) = s.connect.remote_snapshot(&local) {
+                    return remote;
+                }
+                PlayerSnapshotDto::from_state(&local)
             }
             None => PlayerSnapshotDto::signed_out(),
+        }
+    }
+
+    fn persist_current_session(&self) {
+        let payload = {
+            let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = guard.as_ref() else { return };
+            let snap = s.player.snapshot();
+            let Some(cur) = snap.now_playing.as_ref() else { return };
+            let mut tracks: Vec<TrackDto> = Vec::new();
+            let mut index = 0usize;
+            if let Some(ctx_list) = s.contexts.get(&snap.context_uri) {
+                if let Some(pos) = ctx_list.iter().position(|t| t.uri == cur.uri) {
+                    let start = pos.saturating_sub(15);
+                    let end = (start + 50).min(ctx_list.len());
+                    tracks = ctx_list[start..end].iter().map(TrackDto::from).collect();
+                    index = pos - start;
+                }
+            }
+            if tracks.is_empty() {
+                tracks.push(TrackDto::from(cur));
+                for up in snap.upcoming.iter().take(30) {
+                    tracks.push(TrackDto::from(&up.track));
+                }
+                index = 0;
+            }
+            let position_ms = if snap.duration_ms > 0 && snap.position_ms >= snap.duration_ms {
+                0
+            } else {
+                snap.position_ms
+            };
+            let account = s.username.clone().unwrap_or_default();
+            let ctx_uri = if snap.context_uri.is_empty() {
+                cur.uri.clone()
+            } else {
+                snap.context_uri.clone()
+            };
+            let ctx_label = if snap.context_label.is_empty() {
+                cur.title.clone()
+            } else {
+                snap.context_label.clone()
+            };
+            Some((
+                MobileLastSession {
+                    account: account.clone(),
+                    context_uri: ctx_uri.clone(),
+                    context_label: ctx_label.clone(),
+                    tracks,
+                    index,
+                    position_ms,
+                },
+                account,
+                cur.uri.clone(),
+                ctx_uri,
+                ctx_label,
+                position_ms,
+            ))
+        };
+        if let Some((session, account, track_uri, ctx_uri, ctx_label, position_ms)) = payload {
+            save_last_session(&mobile_last_session_path(), &session);
+            let mut prefs = user_data::load_preferences();
+            if !account.is_empty() {
+                prefs.last_account = account;
+            }
+            prefs.last_track_uri = track_uri;
+            prefs.last_context_uri = ctx_uri;
+            prefs.last_context_label = ctx_label;
+            prefs.last_position_ms = position_ms;
+            let _ = user_data::save_preferences(&prefs);
         }
     }
 
@@ -496,6 +653,52 @@ impl MobileEngine {
         player.set_transpose(audio_prefs.transpose.clone());
         player.set_paces(audio_prefs.paces.clone());
 
+        let mut restored_contexts: HashMap<String, Vec<Track>> = HashMap::new();
+        if let Some(saved) = load_last_session(&mobile_last_session_path()) {
+            let current_acct = username.as_deref().unwrap_or("");
+            let account_ok = saved.account.is_empty()
+                || current_acct.is_empty()
+                || saved.account.eq_ignore_ascii_case(current_acct);
+            if account_ok {
+                let tracks: Vec<Track> = saved
+                    .tracks
+                    .into_iter()
+                    .map(TrackDto::into_track)
+                    .filter(|t| {
+                        !local_files::is_local_uri(&t.uri)
+                            || local_files::path_for_uri(&t.uri).is_some_and(|p| p.is_file())
+                    })
+                    .collect();
+                if !tracks.is_empty() {
+                    let idx = saved.index.min(tracks.len() - 1);
+                    let pos = if tracks[idx].duration_ms > 0 {
+                        saved.position_ms.min(tracks[idx].duration_ms.saturating_sub(1))
+                    } else {
+                        saved.position_ms
+                    };
+                    let uri = if saved.context_uri.is_empty() {
+                        tracks[idx].uri.clone()
+                    } else {
+                        saved.context_uri.clone()
+                    };
+                    let label = if saved.context_label.is_empty() {
+                        tracks[idx].title.clone()
+                    } else {
+                        saved.context_label.clone()
+                    };
+                    restored_contexts.insert(uri.clone(), tracks.clone());
+                    player.send(PlayerCommand::Transfer {
+                        label,
+                        uri,
+                        tracks,
+                        index: idx,
+                        position_ms: pos,
+                        paused: true,
+                    });
+                }
+            }
+        }
+
         let connect = ConnectHandle::spawn(
             self.rt.handle(),
             session,
@@ -520,7 +723,7 @@ impl MobileEngine {
             player,
             connect,
             username: username.clone(),
-            contexts: HashMap::new(),
+            contexts: restored_contexts,
             audio_prefs,
             spectrum: Mutex::new((Spectrum::default(), Vec::new())),
             download_progress: Arc::new(Mutex::new(DownloadProgressDto::default())),
@@ -714,6 +917,91 @@ impl MobileEngine {
                 self.cache_context(&format!("search:{trimmed}"), &data.tracks);
                 to_val(SearchDto::from(&data))
             }
+            Command::RecentSearches => {
+                let local = load_search_history(&mobile_search_history_path());
+                let server: Vec<RecentItemDto> = match self.require_clients() {
+                    Ok((_, _, pf, _)) => self
+                        .run_async(catalog::load_recent_searches(&pf))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(RecentItemDto::from)
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                let items = merge_recent_searches(&local.items, &server, &local.hidden);
+                Ok(json!({ "items": items }))
+            }
+            Command::SaveRecentSearch { item } => {
+                if !item.uri.is_empty() && !local_files::is_local_uri(&item.uri) {
+                    let path = mobile_search_history_path();
+                    let mut hist = load_search_history(&path);
+                    hist.hidden.retain(|u| u != &item.uri);
+                    hist.items.retain(|x| x.uri != item.uri);
+                    hist.items.insert(0, item.clone());
+                    hist.items.truncate(50);
+                    save_search_history(&path, &hist);
+                    if let Ok((_, _, pf, _)) = self.require_clients() {
+                        let uri = item.uri.clone();
+                        self.rt.spawn(async move {
+                            let _ = catalog::save_recent_searches(&pf, &[uri]).await;
+                        });
+                    }
+                }
+                Ok(json!({ "saved": true }))
+            }
+            Command::RemoveRecentSearch { uri } => {
+                let path = mobile_search_history_path();
+                let mut hist = load_search_history(&path);
+                hist.items.retain(|x| x.uri != uri);
+                if !uri.is_empty() && !hist.hidden.contains(&uri) {
+                    hist.hidden.push(uri.clone());
+                    if hist.hidden.len() > 200 {
+                        let drop_n = hist.hidden.len() - 200;
+                        hist.hidden.drain(0..drop_n);
+                    }
+                }
+                save_search_history(&path, &hist);
+                if !uri.is_empty() {
+                    if let Ok((_, _, pf, _)) = self.require_clients() {
+                        self.rt.spawn(async move {
+                            let _ = catalog::remove_recent_searches(&pf, &[uri]).await;
+                        });
+                    }
+                }
+                Ok(json!({ "removed": true }))
+            }
+            Command::ClearRecentSearches => {
+                let path = mobile_search_history_path();
+                let mut hist = load_search_history(&path);
+                let mut uris: Vec<String> = hist.items.iter().map(|i| i.uri.clone()).collect();
+                if let Ok((_, _, pf, _)) = self.require_clients() {
+                    if let Ok(server) = self.run_async(catalog::load_recent_searches(&pf)) {
+                        for it in server {
+                            if !uris.contains(&it.uri) {
+                                uris.push(it.uri);
+                            }
+                        }
+                    }
+                    let remove_list = uris.clone();
+                    if !remove_list.is_empty() {
+                        self.rt.spawn(async move {
+                            let _ = catalog::remove_recent_searches(&pf, &remove_list).await;
+                        });
+                    }
+                }
+                for u in uris {
+                    if !u.is_empty() && !hist.hidden.contains(&u) {
+                        hist.hidden.push(u);
+                    }
+                }
+                hist.items.clear();
+                save_search_history(&path, &hist);
+                Ok(json!({ "cleared": true }))
+            }
+            Command::SaveSession => {
+                self.persist_current_session();
+                Ok(json!({ "saved": true }))
+            }
             Command::Library => {
                 let (_, _, pf, viewer) = self.require_clients()?;
                 let lib = self.run_async(catalog::load_library_v3(&pf, viewer.as_deref()))?;
@@ -884,72 +1172,212 @@ impl MobileEngine {
                 if resolved_tracks.is_empty() {
                     return Err("no tracks available for context".into());
                 }
+                self.cache_context(&uri, &resolved_tracks);
                 let player = self.require_player()?;
                 player.play_context(label, uri, resolved_tracks, start);
+                self.persist_current_session();
                 to_val(self.snapshot())
             }
             Command::PlayTrack { track } => {
                 let player = self.require_player()?;
                 player.play_track(track.into_track());
+                self.persist_current_session();
                 to_val(self.snapshot())
             }
             Command::TogglePause => {
-                self.require_player()?.toggle_pause();
+                let remote = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        let is_paused = s
+                            .connect
+                            .remote_snapshot(&local)
+                            .is_some_and(|r| r.paused);
+                        s.connect.set_paused(&target, !is_paused)?;
+                        true
+                    } else {
+                        s.player.toggle_pause();
+                        false
+                    }
+                };
+                if !remote {
+                    self.persist_current_session();
+                }
                 to_val(self.snapshot())
             }
             Command::SetPaused { paused } => {
-                self.require_player()?.send(PlayerCommand::SetPaused(paused));
+                let remote = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        s.connect.set_paused(&target, paused)?;
+                        true
+                    } else {
+                        s.player.send(PlayerCommand::SetPaused(paused));
+                        false
+                    }
+                };
+                if !remote {
+                    self.persist_current_session();
+                }
                 to_val(self.snapshot())
             }
             Command::Next => {
-                self.require_player()?.next();
+                let remote = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        s.connect.skip(&target, 1)?;
+                        true
+                    } else {
+                        s.player.next();
+                        false
+                    }
+                };
+                if !remote {
+                    self.persist_current_session();
+                }
                 to_val(self.snapshot())
             }
             Command::Previous => {
-                self.require_player()?.previous();
+                let remote = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        s.connect.skip(&target, -1)?;
+                        true
+                    } else {
+                        s.player.previous();
+                        false
+                    }
+                };
+                if !remote {
+                    self.persist_current_session();
+                }
                 to_val(self.snapshot())
             }
             Command::SeekMs { position_ms } => {
-                self.require_player()?.seek_ms(position_ms);
+                let remote = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        s.connect.seek(&target, position_ms)?;
+                        true
+                    } else {
+                        s.player.seek_ms(position_ms);
+                        false
+                    }
+                };
+                if !remote {
+                    self.persist_current_session();
+                }
                 to_val(self.snapshot())
             }
             Command::SetVolume { volume } => {
-                self.require_player()?.set_volume(volume.clamp(0.0, 1.0));
+                let clamped = volume.clamp(0.0, 1.0);
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                let local = s.player.snapshot();
+                if let Some(target) = s.connect.active_remote_id(&local) {
+                    s.connect.set_volume(&target, clamped)?;
+                } else {
+                    s.player.set_volume(clamped);
+                }
+                drop(guard);
                 to_val(self.snapshot())
             }
             Command::ToggleShuffle => {
-                let player = self.require_player()?;
-                let next = !player.snapshot().shuffle;
-                player.set_shuffle(next);
-                let mut prefs = user_data::load_preferences();
-                prefs.shuffle = next;
-                let _ = user_data::save_preferences(&prefs);
+                let (remote, next) = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        let cur = s
+                            .connect
+                            .remote_snapshot(&local)
+                            .is_some_and(|r| r.shuffle);
+                        s.connect.set_shuffle(&target, !cur)?;
+                        (true, !cur)
+                    } else {
+                        let next = !local.shuffle;
+                        s.player.set_shuffle(next);
+                        (false, next)
+                    }
+                };
+                if !remote {
+                    let mut prefs = user_data::load_preferences();
+                    prefs.shuffle = next;
+                    let _ = user_data::save_preferences(&prefs);
+                }
                 to_val(self.snapshot())
             }
             Command::CycleRepeat => {
-                let player = self.require_player()?;
-                let next = match player.snapshot().repeat {
-                    RepeatMode::Off => RepeatMode::Context,
-                    RepeatMode::Context => RepeatMode::Track,
-                    RepeatMode::Track => RepeatMode::Off,
+                let (remote, next_str) = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                    let local = s.player.snapshot();
+                    if let Some(target) = s.connect.active_remote_id(&local) {
+                        let cur = s
+                            .connect
+                            .remote_snapshot(&local)
+                            .map(|r| r.repeat)
+                            .unwrap_or_else(|| "off".into());
+                        let (track, ctx, label) = match cur.as_str() {
+                            "off" => (false, true, "context"),
+                            "context" => (true, false, "track"),
+                            _ => (false, false, "off"),
+                        };
+                        s.connect.set_repeat(&target, track, ctx)?;
+                        (true, label)
+                    } else {
+                        let next = match local.repeat {
+                            RepeatMode::Off => RepeatMode::Context,
+                            RepeatMode::Context => RepeatMode::Track,
+                            RepeatMode::Track => RepeatMode::Off,
+                        };
+                        s.player.set_repeat(next);
+                        let label = match next {
+                            RepeatMode::Off => "off",
+                            RepeatMode::Context => "context",
+                            RepeatMode::Track => "track",
+                        };
+                        (false, label)
+                    }
                 };
-                player.set_repeat(next);
-                let mut prefs = user_data::load_preferences();
-                prefs.repeat = match next {
-                    RepeatMode::Off => "off",
-                    RepeatMode::Context => "context",
-                    RepeatMode::Track => "track",
+                if !remote {
+                    let mut prefs = user_data::load_preferences();
+                    prefs.repeat = next_str.into();
+                    let _ = user_data::save_preferences(&prefs);
                 }
-                .into();
-                let _ = user_data::save_preferences(&prefs);
                 to_val(self.snapshot())
             }
             Command::PlayNext { track } => {
-                self.require_player()?.play_next(track.into_track());
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                let local = s.player.snapshot();
+                if let Some(target) = s.connect.active_remote_id(&local) {
+                    s.connect.queue(&target, &track.uri, true)?;
+                } else {
+                    s.player.play_next(track.into_track());
+                }
+                drop(guard);
                 to_val(self.snapshot())
             }
             Command::AddToQueue { track } => {
-                self.require_player()?.add_to_queue(track.into_track());
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                let local = s.player.snapshot();
+                if let Some(target) = s.connect.active_remote_id(&local) {
+                    s.connect.queue(&target, &track.uri, false)?;
+                } else {
+                    s.player.add_to_queue(track.into_track());
+                }
+                drop(guard);
                 to_val(self.snapshot())
             }
             Command::MoveUpcoming { from, to } => {
@@ -1002,6 +1430,92 @@ impl MobileEngine {
                     vec![0.0; if pro.unwrap_or(false) { 60 } else { 30 }]
                 };
                 Ok(json!({ "bars": bars }))
+            }
+            Command::EqResponse => {
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let (cfg, rate) = match guard.as_ref() {
+                    Some(s) => (s.audio_prefs.to_eq_config(), s.player.equalizer().sample_rate()),
+                    None => (load_mobile_audio_prefs(&mobile_audio_prefs_path()).to_eq_config(), 48000),
+                };
+                drop(guard);
+                let values = desktop_eq_response_db(&cfg, rate as f32, 128);
+                Ok(json!({ "values": values }))
+            }
+            Command::SaveEqPreset { name } => {
+                let clean = name.trim();
+                if clean.is_empty() || clean.chars().count() > 24 || clean.chars().any(char::is_control) {
+                    return Err("Enter a preset name of 1–24 characters".into());
+                }
+                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let (prefs, dto) = if let Some(s) = guard.as_mut() {
+                    let entry = SavedEqPresetDto {
+                        name: clean.to_string(),
+                        pro: s.audio_prefs.eq_pro,
+                        gains: s.audio_prefs.gains_12(),
+                        auto_preamp: s.audio_prefs.eq_auto_preamp,
+                        preamp_db: s.audio_prefs.eq_preamp_db,
+                        effect: s.audio_prefs.eq_effect.clone(),
+                    };
+                    if let Some(slot) = s
+                        .audio_prefs
+                        .eq_saved
+                        .iter_mut()
+                        .find(|p| p.name.eq_ignore_ascii_case(clean))
+                    {
+                        *slot = entry;
+                    } else {
+                        s.audio_prefs.eq_saved.push(entry);
+                    }
+                    s.audio_prefs.eq_preset = clean.to_string();
+                    let live = s.player.equalizer().preamp_db();
+                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live)))
+                } else {
+                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    let entry = SavedEqPresetDto {
+                        name: clean.to_string(),
+                        pro: p.eq_pro,
+                        gains: p.gains_12(),
+                        auto_preamp: p.eq_auto_preamp,
+                        preamp_db: p.eq_preamp_db,
+                        effect: p.eq_effect.clone(),
+                    };
+                    if let Some(slot) = p.eq_saved.iter_mut().find(|x| x.name.eq_ignore_ascii_case(clean)) {
+                        *slot = entry;
+                    } else {
+                        p.eq_saved.push(entry);
+                    }
+                    p.eq_preset = clean.to_string();
+                    let dto = p.to_dto(None);
+                    (p, dto)
+                };
+                drop(guard);
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                to_val(dto)
+            }
+            Command::DeleteEqPreset { name } => {
+                let clean = name.trim();
+                let mut guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let (prefs, dto) = if let Some(s) = guard.as_mut() {
+                    s.audio_prefs
+                        .eq_saved
+                        .retain(|p| !p.name.eq_ignore_ascii_case(clean));
+                    if s.audio_prefs.eq_preset.eq_ignore_ascii_case(clean) {
+                        s.audio_prefs.eq_preset = "Custom".into();
+                    }
+                    let live = s.player.equalizer().preamp_db();
+                    (s.audio_prefs.clone(), s.audio_prefs.to_dto(Some(live)))
+                } else {
+                    let mut p = load_mobile_audio_prefs(&mobile_audio_prefs_path());
+                    p.eq_saved.retain(|x| !x.name.eq_ignore_ascii_case(clean));
+                    if p.eq_preset.eq_ignore_ascii_case(clean) {
+                        p.eq_preset = "Custom".into();
+                    }
+                    let dto = p.to_dto(None);
+                    (p, dto)
+                };
+                drop(guard);
+                save_mobile_audio_prefs(&mobile_audio_prefs_path(), &prefs);
+                to_val(dto)
             }
             Command::SetAudioQuality { quality } => {
                 let q = quality_from_str(&quality)
@@ -1540,7 +2054,7 @@ impl MobileEngine {
                 let paths: Vec<PathBuf> = folders
                     .into_iter()
                     .map(|f| PathBuf::from(f.trim()))
-                    .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                    .filter(|p| !p.as_os_str().is_empty() && p.exists())
                     .collect();
                 if !paths.is_empty() {
                     let _ = local_files::scan_and_register(&paths);
@@ -1630,7 +2144,14 @@ impl MobileEngine {
             Command::TransferPlayback { device_id } => {
                 let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                 let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
-                s.connect.transfer_to(device_id)?;
+                let local_paused = s.player.snapshot().paused;
+                s.connect.transfer_to(device_id, local_paused)?;
+                to_val(s.connect.snapshot())
+            }
+            Command::SetRemoteVolume { device_id, volume } => {
+                let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                let s = guard.as_ref().ok_or_else(|| "not signed in".to_string())?;
+                s.connect.set_volume(&device_id, volume)?;
                 to_val(s.connect.snapshot())
             }
         }
@@ -1747,6 +2268,18 @@ pub(crate) fn build_mix_transition(preset: &str, bars: u8, fx: &str, loop_style:
         _ => LoopStyle::None,
     };
     t
+}
+
+/// Exact desktop frequency response curve (`crates/rustify/src/equalizer.rs::response_plot`)
+/// across 20 Hz .. 20 kHz log-spaced points, including automatic or manual preamp gain.
+pub(crate) fn desktop_eq_response_db(cfg: &EqConfig, sample_rate: f32, steps: usize) -> Vec<f32> {
+    let n = steps.max(2);
+    let freqs: Vec<f32> = (0..=n)
+        .map(|k| 20.0 * 1000.0f32.powf(k as f32 / n as f32))
+        .collect();
+    let mut values = vec![0.0f32; freqs.len()];
+    cfg.response_db(sample_rate.max(8000.0), &freqs, &mut values);
+    values
 }
 
 /// Counts only clearable transient streaming cache files (`.ogg` / `.fmt`), excluding `pinned/` offline downloads.

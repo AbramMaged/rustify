@@ -20,15 +20,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
@@ -40,8 +44,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +59,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -178,6 +186,14 @@ fun DetailScreen(
                 ui = ui,
                 formatLabel = formatLabel,
                 sampleRate = sampleRate,
+                vm = vm,
+                bottomPadding = bottomPadding,
+                onScanLocal = onScanLocal,
+            )
+            DetailContent.LocalFiles -> LocalFilesDetailScreen(
+                ui = ui,
+                activeTrackUri = activeTrackUri,
+                isPlaying = player.isPlaying,
                 vm = vm,
                 bottomPadding = bottomPadding,
                 onScanLocal = onScanLocal,
@@ -802,5 +818,178 @@ private fun EpisodeRow(
             )
         }
         HorizontalDivider(color = theme.surfaceBorder)
+    }
+}
+
+/**
+ * Dedicated Local Files browser matching desktop Rustify & Android Spotify:
+ * auto-scans device audio via MediaStore when empty, offers live search filter,
+ * Play / Shuffle controls, and plays every local song through `rustify_player::Player`.
+ */
+@Composable
+private fun LocalFilesDetailScreen(
+    ui: UiState,
+    activeTrackUri: String?,
+    isPlaying: Boolean,
+    vm: RustifyViewModel,
+    bottomPadding: PaddingValues,
+    onScanLocal: () -> Unit,
+) {
+    val theme = LocalRustifyTheme.current
+    var filter by remember { mutableStateOf("") }
+    val shown = remember(ui.localTracks, filter) {
+        val q = filter.trim().lowercase()
+        if (q.isEmpty()) ui.localTracks
+        else ui.localTracks.filter {
+            it.title.lowercase().contains(q) ||
+                it.artists.lowercase().contains(q) ||
+                (it.albumName?.lowercase()?.contains(q) == true)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (ui.localTracks.isEmpty() && !ui.localScanning) {
+            onScanLocal()
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF144225), Color.Transparent)))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0A4D2A)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = Color(0xFF1ED760), modifier = Modifier.size(36.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Local Files", style = MaterialTheme.typography.headlineMedium, color = theme.textPrimary)
+                        Text(
+                            if (ui.localScanning) "Scanning audio on this phone…"
+                            else "${ui.localTracks.size} song${if (ui.localTracks.size == 1) "" else "s"} on this device",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.textSecondary,
+                        )
+                    }
+                }
+
+                // Search local songs
+                Surface(
+                    color = theme.surface,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(18.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (filter.isEmpty()) {
+                                Text("Find in Local Files", color = theme.textSecondary, fontSize = 14.sp)
+                            }
+                            BasicTextField(
+                                value = filter,
+                                onValueChange = { filter = it },
+                                singleLine = true,
+                                cursorBrush = SolidColor(theme.accent),
+                                textStyle = TextStyle(color = theme.textPrimary, fontSize = 14.sp, fontFamily = RustifySansFamily),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (filter.isNotEmpty()) {
+                            IconButton(onClick = { filter = "" }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Clear, contentDescription = "Clear", tint = theme.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    SpotifyPill(
+                        label = if (ui.localScanning) "Scanning…" else "Scan phone",
+                        selected = false,
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = { if (!ui.localScanning) onScanLocal() },
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (shown.isNotEmpty()) {
+                            IconButton(onClick = {
+                                if (!vm.playback.value.shuffle) vm.toggleShuffle()
+                                vm.playContext("Local Files", "rustify:local", 0, shown)
+                            }) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle local files", tint = theme.textPrimary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .pressScale(0.92f)
+                                    .clip(CircleShape)
+                                    .background(theme.playBg)
+                                    .clickable { vm.playContext("Local Files", "rustify:local", 0, shown) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play local files", tint = theme.playColor, modifier = Modifier.size(30.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ui.localScanning && ui.localTracks.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = theme.accent)
+                }
+            }
+        } else if (shown.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (ui.localTracks.isEmpty())
+                            "No audio files found yet. Grant audio permission and tap \"Scan phone\" to index MP3, FLAC, OGG, WAV, M4A, and AAC files on this device."
+                        else "No local songs match \"$filter\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = theme.textSecondary,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(shown, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                TrackRow(
+                    track = track,
+                    active = activeTrackUri == track.uri,
+                    isPlaying = isPlaying,
+                    liked = false,
+                    onClick = { vm.playContext("Local Files", "rustify:local", idx, shown) },
+                    onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                )
+            }
+        }
     }
 }

@@ -50,6 +50,9 @@ sealed interface DetailRoute {
     data object WhatsNew : DetailRoute {
         override val headerTitle: String get() = "What's New"
     }
+    data object LocalFiles : DetailRoute {
+        override val headerTitle: String get() = "Local Files"
+    }
     data class Themes(val initialTab: Int = 0) : DetailRoute {
         override val headerTitle: String get() = if (initialTab == 1) "Appearance" else "Themes"
     }
@@ -68,6 +71,7 @@ sealed interface DetailContent {
     data class Genre(val page: GenrePage) : DetailContent
     data class Recents(val items: List<RecentItem>) : DetailContent
     data class WhatsNew(val items: List<WhatsNewItem>) : DetailContent
+    data object LocalFiles : DetailContent
     data class Themes(val initialTab: Int) : DetailContent
     data object Settings : DetailContent
     data class Error(val message: String) : DetailContent
@@ -111,6 +115,8 @@ data class UiState(
     val searchQuery: String = "",
     val searchResults: SearchData? = null,
     val searchLoading: Boolean = false,
+    val recentSearches: List<RecentItem> = emptyList(),
+    val recentSearchesLoading: Boolean = false,
     val browseCards: List<BrowseCard> = emptyList(),
     val browseLoading: Boolean = false,
     val library: List<LibraryItem> = emptyList(),
@@ -123,6 +129,7 @@ data class UiState(
     val libraryLoading: Boolean = false,
     val profile: Profile? = null,
     val audioSettings: AudioSettings = AudioSettings(),
+    val eqResponse: List<Float> = emptyList(),
     val playbackExtras: PlaybackExtras = PlaybackExtras(),
     val currentTempo: TrackTempo? = null,
     val currentArtist: ArtistPage? = null,
@@ -170,6 +177,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private var loginJob: Job? = null
     private var searchJob: Job? = null
     private var eqDragJob: Job? = null
+    private var remoteVolumeJob: Job? = null
     private var spectrumJob: Job? = null
     private var sleepJob: Job? = null
     private var downloadPollJob: Job? = null
@@ -363,7 +371,15 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         syncPlayerSnapshot()
         loadHome()
         loadLibrary()
+        loadLocalFiles()
+        loadRecentSearches()
         loadProfileAndSettings()
+    }
+
+    fun persistPlaybackSession() {
+        viewModelScope.launch {
+            RustifyBridge.saveSession()
+        }
     }
 
     fun logout() {
@@ -427,11 +443,12 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         when (sheet) {
             ActiveSheet.Devices -> refreshDevices()
             ActiveSheet.Equalizer -> {
+                loadEqResponse()
                 spectrumJob = viewModelScope.launch {
                     while (true) {
                         val pro = _ui.value.audioSettings.eqPro
                         val barCount = if (pro) 60 else 30
-                        if (_playback.value.isPlaying) {
+                        if (_playback.value.isPlaying && !_playback.value.isRemote) {
                             RustifyBridge.loadEqSpectrum(pro).onSuccess { bars ->
                                 if (bars.isNotEmpty()) _eqSpectrum.value = bars
                             }
@@ -477,8 +494,21 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     showToast("Transferring to ${device.name}")
                     delay(700)
                     RustifyBridge.loadConnectStatus().onSuccess { latest -> _connect.value = latest }
+                    applySnapshot(RustifyBridge.snapshot())
                 }
                 .onFailure { showToast(it.message ?: "Transfer failed") }
+        }
+    }
+
+    fun setRemoteVolume(deviceId: String, volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _connect.update { st ->
+            st.copy(devices = st.devices.map { d -> if (d.id == deviceId) d.copy(volume = clamped) else d })
+        }
+        remoteVolumeJob?.cancel()
+        remoteVolumeJob = viewModelScope.launch {
+            delay(80)
+            RustifyBridge.setRemoteVolume(deviceId, clamped).onSuccess { _connect.value = it }
         }
     }
 
@@ -486,8 +516,14 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tab = tab, detailStack = emptyList(), detailContent = null) }
         when (tab) {
             MainTab.Home -> if (_ui.value.home == null) loadHome()
-            MainTab.Search -> if (_ui.value.browseCards.isEmpty()) loadBrowse()
-            MainTab.Library -> if (_ui.value.library.isEmpty()) loadLibrary()
+            MainTab.Search -> {
+                if (_ui.value.browseCards.isEmpty()) loadBrowse()
+                if (_ui.value.recentSearches.isEmpty()) loadRecentSearches()
+            }
+            MainTab.Library -> {
+                if (_ui.value.library.isEmpty()) loadLibrary()
+                if (_ui.value.localTracks.isEmpty()) loadLocalFiles()
+            }
         }
     }
 
@@ -552,18 +588,8 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     fun scanLocalFiles() {
         viewModelScope.launch {
             _ui.update { it.copy(localScanning = true) }
-            val dirs = buildList {
-                add(localExportDir().absolutePath)
-                val app = getApplication<Application>()
-                app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath?.let(::add)
-                runCatching {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-                }.getOrNull()?.takeIf { it.isDirectory && it.canRead() }?.absolutePath?.let(::add)
-                runCatching {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                }.getOrNull()?.takeIf { it.isDirectory && it.canRead() }?.absolutePath?.let(::add)
-            }.distinct()
-            RustifyBridge.scanLocalFiles(dirs)
+            val paths = withContext(Dispatchers.IO) { discoverDeviceAudioPaths() }
+            RustifyBridge.scanLocalFiles(paths)
                 .onSuccess { list ->
                     _ui.update { it.copy(localTracks = list, localScanning = false) }
                     showToast("Found ${list.size} local audio file${if (list.size == 1) "" else "s"}")
@@ -573,6 +599,70 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     showToast(err.message ?: "Could not scan local files")
                 }
         }
+    }
+
+    /**
+     * Discovers all local audio across the entire Android device via `MediaStore.Audio.Media`
+     * (Music, Downloads, Telegram, WhatsApp, Recordings, SD cards, custom folders) plus the app
+     * export directory, so downloaded songs outside Music/Download are never missed.
+     */
+    private fun discoverDeviceAudioPaths(): List<String> {
+        val app = getApplication<Application>()
+        val result = LinkedHashSet<String>()
+        result.add(localExportDir().absolutePath)
+        app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.takeIf { it.isDirectory }
+            ?.absolutePath?.let(result::add)
+
+        // Query MediaStore for all real audio files (exclude system ringtones/notifications/alarms).
+        val supportedExts = setOf("mp3", "flac", "ogg", "oga", "wav", "m4a", "aac")
+        runCatching {
+            val projection = arrayOf(
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.IS_RINGTONE,
+                MediaStore.Audio.Media.IS_NOTIFICATION,
+                MediaStore.Audio.Media.IS_ALARM,
+            )
+            app.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val ringCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
+                val notifCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
+                val alarmCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
+                while (cursor.moveToNext()) {
+                    if (dataCol < 0) continue
+                    val rawPath = cursor.getString(dataCol) ?: continue
+                    val isSystemTone = (ringCol >= 0 && cursor.getInt(ringCol) != 0) ||
+                        (notifCol >= 0 && cursor.getInt(notifCol) != 0) ||
+                        (alarmCol >= 0 && cursor.getInt(alarmCol) != 0)
+                    val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                    if (isSystemTone && durMs in 1..15_000L) continue
+                    val f = File(rawPath)
+                    if (f.isFile && f.canRead() && f.extension.lowercase() in supportedExts) {
+                        result.add(f.absolutePath)
+                    }
+                }
+            }
+        }
+
+        // Also include public Music / Downloads directories as fallback in case MediaStore hasn't indexed new files.
+        listOf(
+            Environment.DIRECTORY_MUSIC,
+            Environment.DIRECTORY_DOWNLOADS,
+            Environment.DIRECTORY_PODCASTS,
+            Environment.DIRECTORY_AUDIOBOOKS,
+        ).forEach { dirType ->
+            runCatching {
+                Environment.getExternalStoragePublicDirectory(dirType)
+            }.getOrNull()?.takeIf { it.isDirectory && it.canRead() }?.absolutePath?.let(result::add)
+        }
+        return result.toList()
     }
 
     fun exportTrackToDevice(track: Track) {
@@ -648,11 +738,78 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         searchJob = viewModelScope.launch {
-            delay(300)
+            delay(260)
             _ui.update { it.copy(searchLoading = true) }
             RustifyBridge.search(query)
                 .onSuccess { data -> _ui.update { it.copy(searchResults = data, searchLoading = false) } }
                 .onFailure { _ui.update { it.copy(searchLoading = false) } }
+        }
+    }
+
+    fun loadRecentSearches() {
+        viewModelScope.launch {
+            _ui.update { it.copy(recentSearchesLoading = true) }
+            RustifyBridge.loadRecentSearches()
+                .onSuccess { items ->
+                    _ui.update { it.copy(recentSearches = items, recentSearchesLoading = false) }
+                    val trackUris = items.filter { it.kind == "track" }.map { it.uri }.take(30)
+                    if (trackUris.isNotEmpty()) {
+                        RustifyBridge.checkSaved(trackUris).onSuccess { map ->
+                            _ui.update { it.copy(likedTracks = it.likedTracks + map) }
+                        }
+                    }
+                }
+                .onFailure { _ui.update { it.copy(recentSearchesLoading = false) } }
+        }
+    }
+
+    fun saveRecentSearch(item: RecentItem) {
+        if (item.uri.isBlank()) return
+        _ui.update { state ->
+            val updated = listOf(item) + state.recentSearches.filterNot { it.uri == item.uri }
+            state.copy(recentSearches = updated.take(50))
+        }
+        viewModelScope.launch {
+            RustifyBridge.saveRecentSearch(item)
+        }
+    }
+
+    fun removeRecentSearch(uri: String) {
+        _ui.update { state ->
+            state.copy(recentSearches = state.recentSearches.filterNot { it.uri == uri })
+        }
+        viewModelScope.launch {
+            RustifyBridge.removeRecentSearch(uri)
+        }
+    }
+
+    fun clearRecentSearches() {
+        _ui.update { it.copy(recentSearches = emptyList()) }
+        viewModelScope.launch {
+            RustifyBridge.clearRecentSearches()
+        }
+    }
+
+    fun openRecentSearchItem(item: RecentItem) {
+        saveRecentSearch(item)
+        when {
+            item.kind == "track" || item.uri.startsWith("spotify:track:") -> {
+                val track = Track(
+                    uri = item.uri,
+                    title = item.title,
+                    artists = item.subtitle.removePrefix("Song · ").removePrefix("Song • "),
+                    artistUri = null,
+                    albumName = null,
+                    albumUri = null,
+                    durationMs = 0L,
+                    artUrl = item.artUrl,
+                    color = item.color,
+                    playable = true,
+                    explicit = false,
+                )
+                playTrack(track)
+            }
+            else -> openRecentItem(item)
         }
     }
 
@@ -730,6 +887,16 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (route is DetailRoute.LocalFiles) {
+            loadLocalFiles()
+            _ui.update {
+                it.copy(
+                    detailStack = it.detailStack + route,
+                    detailContent = DetailContent.LocalFiles,
+                )
+            }
+            return
+        }
         val cached = detailCache[route]
         _ui.update {
             it.copy(
@@ -751,6 +918,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             null -> null
             is DetailRoute.Themes -> DetailContent.Themes(prevRoute.initialTab)
             DetailRoute.Settings -> DetailContent.Settings
+            DetailRoute.LocalFiles -> DetailContent.LocalFiles
             else -> detailCache[prevRoute]
         }
         _ui.update {
@@ -818,6 +986,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 is DetailRoute.Themes -> DetailContent.Themes(route.initialTab)
                 DetailRoute.Settings -> DetailContent.Settings
+                DetailRoute.LocalFiles -> DetailContent.LocalFiles
             }
             cacheDetail(route, content)
             if (seq == detailSeq && _ui.value.detailStack.lastOrNull() == route) {
@@ -1327,10 +1496,56 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                 persist = persist,
             ).onSuccess { updated ->
                 _ui.update { it.copy(audioSettings = updated) }
+                if (persist) loadEqResponse()
             }.onFailure { err ->
                 showToast(err.message ?: "Equalizer update failed")
             }
         }
+    }
+
+    fun loadEqResponse() {
+        viewModelScope.launch {
+            RustifyBridge.loadEqResponse().onSuccess { values ->
+                _ui.update { it.copy(eqResponse = values) }
+            }
+        }
+    }
+
+    fun saveEqPreset(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            RustifyBridge.saveEqPreset(clean)
+                .onSuccess { updated ->
+                    _ui.update { it.copy(audioSettings = updated) }
+                    showToast("Saved EQ preset \"$clean\"")
+                }
+                .onFailure { showToast(it.message ?: "Could not save preset") }
+        }
+    }
+
+    fun deleteEqPreset(name: String) {
+        viewModelScope.launch {
+            RustifyBridge.deleteEqPreset(name)
+                .onSuccess { updated ->
+                    _ui.update { it.copy(audioSettings = updated) }
+                    showToast("Deleted preset \"$name\"")
+                }
+                .onFailure { showToast(it.message ?: "Could not delete preset") }
+        }
+    }
+
+    fun applySavedEqPreset(preset: SavedEqPreset) {
+        updateEqualizer(
+            enabled = true,
+            pro = preset.pro,
+            gains = preset.gains,
+            autoPreamp = preset.autoPreamp,
+            preampDb = preset.preampDb,
+            effect = preset.effect,
+            preset = preset.name,
+            persist = true,
+        )
     }
 
     fun showToast(msg: String) {

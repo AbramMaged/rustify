@@ -246,6 +246,42 @@ object RustifyBridge {
     suspend fun transferPlayback(deviceId: String): Result<ConnectState> =
         invoke("transfer_playback") { put("device_id", deviceId) }.map(ConnectState::fromJson)
 
+    suspend fun setRemoteVolume(deviceId: String, volume: Float): Result<ConnectState> =
+        invoke("set_remote_volume") {
+            put("device_id", deviceId)
+            put("volume", volume.toDouble())
+        }.map(ConnectState::fromJson)
+
+    suspend fun saveSession(): Result<Unit> =
+        invoke("save_session").map { }
+
+    suspend fun loadRecentSearches(): Result<List<RecentItem>> =
+        invoke("recent_searches").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { RecentItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun saveRecentSearch(item: RecentItem): Result<Unit> =
+        invoke("save_recent_search") { put("item", item.toJson()) }.map { }
+
+    suspend fun removeRecentSearch(uri: String): Result<Unit> =
+        invoke("remove_recent_search") { put("uri", uri) }.map { }
+
+    suspend fun clearRecentSearches(): Result<Unit> =
+        invoke("clear_recent_searches").map { }
+
+    suspend fun loadEqResponse(): Result<List<Float>> =
+        invoke("eq_response").map { o ->
+            val arr = o.optJSONArray("values") ?: JSONArray()
+            (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
+        }
+
+    suspend fun saveEqPreset(name: String): Result<AudioSettings> =
+        invoke("save_eq_preset") { put("name", name) }.map(AudioSettings::fromJson)
+
+    suspend fun deleteEqPreset(name: String): Result<AudioSettings> =
+        invoke("delete_eq_preset") { put("name", name) }.map(AudioSettings::fromJson)
+
     suspend fun loadThemes(): Result<List<ColorThemeData>> =
         invoke("themes").map { data ->
             val arr = data.optJSONArray("themes") ?: JSONArray()

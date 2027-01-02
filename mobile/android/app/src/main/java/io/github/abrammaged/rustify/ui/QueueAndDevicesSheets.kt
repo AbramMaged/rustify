@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,6 +67,7 @@ import io.github.abrammaged.rustify.PlayerSnapshot
 import io.github.abrammaged.rustify.RustifyViewModel
 import io.github.abrammaged.rustify.UiState
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 /**
  * Exact 1:1 Android Spotify Queue bottom sheet:
@@ -298,10 +300,12 @@ fun ConnectDevicesSheet(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onSelectDevice: (ConnectDevice) -> Unit,
+    onSetVolume: (String, Float) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
 ) {
     val theme = LocalRustifyTheme.current
     val connect by connectFlow.collectAsState()
+    val activeRemote = connect.devices.firstOrNull { it.isActive && !it.isSelf }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF1E1E1E),
@@ -383,12 +387,57 @@ fun ConnectDevicesSheet(
                             )
                             Text(
                                 when {
+                                    dev.isActive && !dev.isSelf -> "Listening on this device · Remote control active"
                                     dev.isActive -> "Active device"
                                     dev.canTransfer -> "Tap to transfer playback"
                                     else -> "Available"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xAAFFFFFF),
+                            )
+                        }
+                    }
+                }
+                if (activeRemote != null) {
+                    Surface(
+                        color = Color(0xFF2A2A2A),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = theme.accent, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        "${activeRemote.name} volume",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
+                                Text(
+                                    "${(activeRemote.volume * 100f).roundToInt()}%",
+                                    fontSize = 12.sp,
+                                    color = Color(0xB3FFFFFF),
+                                )
+                            }
+                            SpotifySeekBar(
+                                value = activeRemote.volume,
+                                valueRange = 0f..1f,
+                                onValueChange = { v -> onSetVolume(activeRemote.id, v) },
+                                onValueChangeFinished = {},
+                                activeColor = theme.accent,
+                                inactiveColor = Color(0x33FFFFFF),
                             )
                         }
                     }

@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingLocalScan: (() -> Unit)? = null
+    private var activeVm: RustifyViewModel? = null
 
     private val notifyPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val vm: RustifyViewModel = viewModel()
+            activeVm = vm
             val appearance by vm.appearance.collectAsState()
             val colorThemes by vm.colorThemes.collectAsState()
             val activeColor = remember(appearance.colorThemeId, colorThemes) {
@@ -135,6 +137,11 @@ class MainActivity : ComponentActivity() {
                 RustifyRoot(activity = this, vm = vm)
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        activeVm?.persistPlaybackSession()
     }
 }
 
@@ -363,6 +370,7 @@ private fun RustifyRoot(
                     onDismiss = { vm.openSheet(null) },
                     onRefresh = vm::refreshDevices,
                     onSelectDevice = vm::transferPlayback,
+                    onSetVolume = vm::setRemoteVolume,
                     onToggleEnabled = { on -> vm.setConnect(on, vm.connect.value.privateSession) },
                 )
                 ActiveSheet.Equalizer -> EqualizerSheet(

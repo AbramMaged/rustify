@@ -180,7 +180,7 @@ class ModelsTest {
             {
               "id": "rose_pine",
               "name": "Rosé Pine",
-              "author": "Davidonchik",
+              "author": "",
               "description": "Soft rose dark palette",
               "bg_top": 4280229172,
               "bg_bottom": 4279834919,
@@ -292,5 +292,31 @@ class ModelsTest {
         val (upKey, upCamelot) = io.github.abrammaged.rustify.ui.KeyTheory.format("Am", 3)
         assertEquals("C minor", upKey)
         assertEquals("5A", upCamelot)
+
+        // Spotify extended-metadata returns Camelot notation directly ("8A", "5B", "11A").
+        val (cam8aName, cam8a) = io.github.abrammaged.rustify.ui.KeyTheory.format("8A", 0)
+        assertEquals("A minor", cam8aName)
+        assertEquals("8A", cam8a)
+        val (cam5bName, cam5b) = io.github.abrammaged.rustify.ui.KeyTheory.format("5B", 0)
+        assertEquals("E♭ major", cam5bName)
+        assertEquals("5B", cam5b)
+        val (cam11aShifted, cam1a) = io.github.abrammaged.rustify.ui.KeyTheory.format("11A", 2)
+        assertEquals("G♯ minor", cam11aShifted)
+        assertEquals("1A", cam1a)
+
+        val remoteSnap = PlayerSnapshot.fromJson(
+            JSONObject("""{"signed_in": true, "is_remote": true, "remote_device_name": "COMPUTA"}""")
+        )
+        assertTrue(remoteSnap.isRemote)
+        assertEquals("COMPUTA", remoteSnap.remoteDeviceName)
+
+        val savedEq = AudioSettings.fromJson(
+            JSONObject(
+                """{"eq_enabled": true, "eq_pro": true, "eq_gains": [0,5.5,0,2,0,0,0,1,3,0,0,2], "saved_presets": [{"name": "Headphones", "pro": true, "gains": [0,5.5,0,2,0,0,0,1,3,0,0,2], "auto_preamp": true, "preamp_db": 0, "effect": "none"}]}"""
+            )
+        )
+        assertEquals(1, savedEq.savedPresets.size)
+        assertEquals("Headphones", savedEq.savedPresets[0].name)
+        assertEquals(5.5f, savedEq.savedPresets[0].gains[1], 0.001f)
     }
 }

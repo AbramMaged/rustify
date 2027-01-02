@@ -271,7 +271,9 @@ private fun SkinPreviewCard(
         }
         Column {
             Text(skin.label, style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-            Text("By ${skin.author}", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
+            if (skin.author.isNotBlank()) {
+                Text("By ${skin.author}", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
+            }
         }
     }
 }
@@ -321,13 +323,15 @@ private fun ColorThemeSwatchCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        ct.author.ifBlank { "Rustify" },
-                        fontSize = 11.sp,
-                        color = muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (ct.author.isNotBlank() && !ct.author.equals("Davidonchik", ignoreCase = true)) {
+                        Text(
+                            ct.author,
+                            fontSize = 11.sp,
+                            color = muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (selected) {
                     Box(

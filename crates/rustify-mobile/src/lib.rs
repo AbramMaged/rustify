@@ -249,4 +249,86 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert!(parsed["data"]["tracks"].is_array());
     }
+
+    #[test]
+    fn last_session_roundtrip_and_recent_search_merge_work() {
+        let dir = std::env::temp_dir().join(format!("rustify-last-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("mobile_last_session.json");
+        let track = TrackDto {
+            uri: "spotify:track:abc".into(),
+            title: "Time Bend".into(),
+            artists: "Artist".into(),
+            artist_uri: None,
+            album_name: None,
+            album_uri: None,
+            duration_ms: 210_000,
+            art_url: None,
+            color: None,
+            playable: true,
+            explicit: false,
+        };
+        let saved = crate::engine::MobileLastSession {
+            account: "user1".into(),
+            context_uri: "spotify:playlist:pl1".into(),
+            context_label: "My Playlist".into(),
+            tracks: vec![track],
+            index: 0,
+            position_ms: 42_500,
+        };
+        crate::engine::save_last_session(&path, &saved);
+        let loaded = crate::engine::load_last_session(&path).expect("saved session");
+        assert_eq!(loaded.context_label, "My Playlist");
+        assert_eq!(loaded.position_ms, 42_500);
+        assert_eq!(loaded.tracks[0].uri, "spotify:track:abc");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let local = vec![crate::dto::RecentItemDto {
+            uri: "spotify:artist:1".into(),
+            kind: "artist".into(),
+            title: "Opeth".into(),
+            subtitle: "Artist".into(),
+            art_url: None,
+            color: None,
+            added_at: String::new(),
+        }];
+        let server = vec![
+            local[0].clone(),
+            crate::dto::RecentItemDto {
+                uri: "spotify:track:2".into(),
+                kind: "track".into(),
+                title: "Hidden".into(),
+                subtitle: "Artist".into(),
+                art_url: None,
+                color: None,
+                added_at: String::new(),
+            },
+        ];
+        let merged = crate::engine::merge_recent_searches(&local, &server, &["spotify:track:2".into()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].title, "Opeth");
+    }
+
+    #[test]
+    fn eq_response_and_css_themes_have_no_davidonchik_author() {
+        let cfg = crate::dto::eq_config_from_parts(
+            true,
+            true,
+            [0.0, 5.5, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 2.0],
+            true,
+            0.0,
+            EqEffect::None,
+        );
+        let curve = crate::engine::desktop_eq_response_db(&cfg, 48_000.0, 64);
+        assert_eq!(curve.len(), 65);
+        assert!(curve.iter().all(|v| v.is_finite()));
+
+        for t in crate::themes::all_color_themes() {
+            assert!(
+                !t.author.eq_ignore_ascii_case("davidonchik"),
+                "theme {} still carries Davidonchik author",
+                t.id
+            );
+        }
+    }
 }
