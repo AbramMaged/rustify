@@ -910,6 +910,10 @@ fn decode_payload(value: &Value) -> Option<Vec<u8>> {
 }
 
 fn parse_dealer_command(v: &Value) -> Option<Value> {
+    if let Some(data) = v["payload"].get("compressed") {
+        let bytes = decode_payload(data)?;
+        return serde_json::from_slice(&bytes).ok();
+    }
     if let Some(obj) = v["payload"].as_object() {
         return Some(Value::Object(obj.clone()));
     }
@@ -2489,5 +2493,27 @@ mod tests {
         let uri = track_uri_from_gid(&[0u8; 16]).unwrap();
         assert_eq!(uri, "spotify:track:0000000000000000000000");
         assert!(is_playable_item_uri(&uri));
+    }
+
+    #[test]
+    fn dealer_command_decompresses_gzip_payload_object() {
+        use std::io::Write;
+        let body = json!({
+            "command": { "endpoint": "pause" },
+            "sent_by_device_id": "laptop-1",
+            "message_id": 42
+        });
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(body.to_string().as_bytes()).unwrap();
+        let frame = json!({
+            "type": "request",
+            "payload": { "compressed": STANDARD.encode(gz.finish().unwrap()) }
+        });
+        assert_eq!(parse_dealer_command(&frame), Some(body.clone()));
+        assert_eq!(
+            parse_dealer_command(&json!({"payload": body})),
+            Some(body)
+        );
+        assert!(parse_dealer_command(&json!({"payload": {"compressed": "!"}})).is_none());
     }
 }

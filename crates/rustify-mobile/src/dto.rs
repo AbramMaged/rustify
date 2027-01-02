@@ -113,7 +113,11 @@ impl From<&Track> for TrackDto {
             album_name: t.album.as_ref().map(|a| a.name.clone()),
             album_uri: t.album.as_ref().map(|a| a.uri.clone()).filter(|u| !u.is_empty()),
             duration_ms: t.duration_ms,
-            art_url: t.art.pick(640),
+            art_url: t.art.pick(640).map(|u| {
+                u.strip_prefix("rustify-cover:")
+                    .map(|p| format!("file://{p}"))
+                    .unwrap_or(u)
+            }),
             color: t.color,
             playable: t.is_playable(),
             explicit: t.explicit,
