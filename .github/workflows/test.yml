@@ -59,7 +59,7 @@ jobs:
           toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CC_aarch64_linux_android="$toolchain/aarch64-linux-android26-clang" \
           AR_aarch64_linux_android="$toolchain/llvm-ar" \
-          cargo check --locked --target aarch64-linux-android -p rustify-proto -p rustify-audio -p rustify-core -p rustify-player
+          cargo check --locked --target aarch64-linux-android -p rustify-proto -p rustify-audio -p rustify-core -p rustify-player -p rustify-mobile
       - name: Check Apple Silicon target
         if: runner.os == 'macOS'
         run: |

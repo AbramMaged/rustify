@@ -191,4 +191,62 @@ mod tests {
         let tr = crate::engine::build_mix_transition("Rise", 8, "reverb_out_centre", "two_beat");
         assert_eq!(tr.bars, 8);
     }
+
+    #[test]
+    fn desktop_spectrum_edges_align_for_basic_30_and_pro_60_bars() {
+        let basic_edges = crate::engine::desktop_spectrum_edges(&BASIC, 30);
+        assert_eq!(basic_edges.len(), 31);
+        assert!(basic_edges.windows(2).all(|w| w[0] <= w[1]));
+        assert!(basic_edges[0] < basic_edges[27] && basic_edges[27] <= 22_000.0);
+        assert!(*basic_edges.first().unwrap() >= 16.0);
+        assert!(*basic_edges.last().unwrap() <= 22_000.0);
+
+        let pro_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let pro_edges = crate::engine::desktop_spectrum_edges(&pro_indices, 60);
+        assert_eq!(pro_edges.len(), 61);
+        assert!(pro_edges.windows(2).all(|w| w[0] <= w[1]));
+        assert!(pro_edges[0] < pro_edges[55]);
+    }
+
+    #[test]
+    fn transient_cache_bytes_ignores_pinned_offline_downloads() {
+        let dir = std::env::temp_dir().join(format!("rustify-cache-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pinned = dir.join("pinned");
+        std::fs::create_dir_all(&pinned).unwrap();
+        std::fs::write(dir.join("track1.auto.ogg"), vec![1u8; 1024]).unwrap();
+        std::fs::write(dir.join("track1.auto.fmt"), b"1").unwrap();
+        std::fs::write(pinned.join("offline_track.ogg"), vec![2u8; 8192]).unwrap();
+        assert_eq!(crate::engine::transient_cache_bytes(&dir), 1025);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_playlist_and_album_fallbacks_work_without_network() {
+        use rustify_core::downloads::{OfflineKind, OfflineManifest, OfflinePlaylist};
+        let mut manifest = OfflineManifest::default();
+        manifest.insert(OfflinePlaylist {
+            uri: "spotify:album:abc123".into(),
+            title: "Offline Album".into(),
+            owner: "Artist".into(),
+            kind: OfflineKind::Album,
+            ..Default::default()
+        });
+        let album = crate::engine::offline_album_fallback_from(&manifest, "spotify:album:abc123").unwrap();
+        assert_eq!(album.title, "Offline Album");
+        assert!(crate::engine::offline_playlist_fallback_from(&manifest, "spotify:playlist:missing").is_none());
+    }
+
+    #[test]
+    fn lyrics_not_found_detection_and_local_files_command_work_offline() {
+        assert!(crate::engine::is_lyrics_not_found("HTTP status 404 Not Found"));
+        assert!(crate::engine::is_lyrics_not_found("No lyrics available"));
+        assert!(!crate::engine::is_lyrics_not_found("connection reset by peer"));
+
+        let engine = MobileEngine::new();
+        let raw = engine.dispatch_json(r#"{"op":"local_files"}"#);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert!(parsed["data"]["tracks"].is_array());
+    }
 }

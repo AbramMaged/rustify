@@ -85,9 +85,32 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var pendingLocalScan: (() -> Unit)? = null
+
     private val notifyPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val audioPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        pendingLocalScan?.invoke()
+        pendingLocalScan = null
+    }
+
+    fun requestAudioScan(onReady: () -> Unit) {
+        val perm = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) {
+            onReady()
+        } else {
+            pendingLocalScan = onReady
+            audioPermission.launch(perm)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -210,6 +233,7 @@ private fun RustifyRoot(
             // Content fills edge-to-edge so scrolled lists glide smoothly BEHIND the translucent bottom fade
             val bottomClearance = PaddingValues(bottom = if (activeTrackUri != null) 144.dp else 80.dp)
             val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
+            val triggerLocalScan: () -> Unit = { activity.requestAudioScan { vm.scanLocalFiles() } }
             Box(modifier = Modifier.fillMaxSize()) {
                 if (ui.detailStack.isNotEmpty()) {
                     DetailScreen(
@@ -219,6 +243,7 @@ private fun RustifyRoot(
                         sampleRate = formatInfo.second,
                         vm = vm,
                         bottomPadding = bottomClearance,
+                        onScanLocal = triggerLocalScan,
                     )
                 } else {
                     tabStateHolder.SaveableStateProvider(ui.tab.name) {
@@ -241,6 +266,7 @@ private fun RustifyRoot(
                                 vm = vm,
                                 bottomPadding = bottomClearance,
                                 onOpenDrawer = openDrawer,
+                                onScanLocal = triggerLocalScan,
                             )
                         }
                     }

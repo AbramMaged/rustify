@@ -204,18 +204,6 @@ val LocalRustifyTheme = staticCompositionLocalOf {
     resolveRustifyTheme(UiAppearancePrefs(), ColorThemeData.default())
 }
 
-// Backwards-friendly accessor for any shared widgets reading live theme colors.
-object RustifyColors {
-    val Background @Composable get() = LocalRustifyTheme.current.bgTop
-    val Surface @Composable get() = LocalRustifyTheme.current.surface
-    val SurfaceHigh @Composable get() = LocalRustifyTheme.current.surfaceHigh
-    val GlassBorder @Composable get() = LocalRustifyTheme.current.surfaceBorder
-    val Accent @Composable get() = LocalRustifyTheme.current.accent
-    val TextPrimary @Composable get() = LocalRustifyTheme.current.textPrimary
-    val TextSecondary @Composable get() = LocalRustifyTheme.current.textSecondary
-    val Danger @Composable get() = LocalRustifyTheme.current.danger
-}
-
 val RustifySansFamily = FontFamily(
     Font(R.font.rustify_sans_regular, FontWeight.Normal),
     Font(R.font.rustify_sans_regular, FontWeight.Medium),

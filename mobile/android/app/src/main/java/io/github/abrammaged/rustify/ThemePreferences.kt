@@ -92,7 +92,6 @@ data class UiAppearancePrefs(
     val libraryGrid: Boolean = false,
     val artworkQuality: ArtworkQuality = ArtworkQuality.Default,
     val reduceMotion: Boolean = false,
-    val canvasEnabled: Boolean = true,
     val lyricSize: LyricTextSize = LyricTextSize.Normal,
     val lyricMode: LyricHighlightMode = LyricHighlightMode.Fill,
     val lyricFurigana: Boolean = true,
@@ -118,7 +117,6 @@ object ThemePreferences {
             libraryGrid = p.getBoolean("library_grid", false),
             artworkQuality = ArtworkQuality.fromId(p.getString("artwork_quality", "default")),
             reduceMotion = p.getBoolean("reduce_motion", false),
-            canvasEnabled = p.getBoolean("canvas", true),
             lyricSize = LyricTextSize.fromId(p.getString("lyric_size", "normal")),
             lyricMode = LyricHighlightMode.fromId(p.getString("lyric_mode", "fill")),
             lyricFurigana = p.getBoolean("lyric_furigana", true),
@@ -141,7 +139,6 @@ object ThemePreferences {
             .putBoolean("library_grid", prefs.libraryGrid)
             .putString("artwork_quality", prefs.artworkQuality.id)
             .putBoolean("reduce_motion", prefs.reduceMotion)
-            .putBoolean("canvas", prefs.canvasEnabled)
             .putString("lyric_size", prefs.lyricSize.id)
             .putString("lyric_mode", prefs.lyricMode.id)
             .putBoolean("lyric_furigana", prefs.lyricFurigana)

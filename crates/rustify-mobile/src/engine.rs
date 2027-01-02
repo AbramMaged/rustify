@@ -21,8 +21,8 @@ use rustify_core::login::{self, DevicePoll};
 use rustify_core::mix::{self, FxStyle, LoopStyle, Preset, Song, Transition};
 use rustify_core::proxy::{self, ProxySettings};
 use rustify_core::{
-    actions, canvas, local_files, lyrics, podcast, readings, spclient, user_data, ApiClient,
-    AudioCache, AuthSession, Pathfinder, SpClient,
+    actions, local_files, lyrics, podcast, readings, spclient, user_data, ApiClient, AudioCache,
+    AuthSession, Pathfinder, SpClient,
 };
 use rustify_player::{
     AbRepeatAction, EqConfig, Paces, Player, PlayerCommand, RepeatMode, Spectrum, TempoUnit,
@@ -248,7 +248,6 @@ pub enum Command {
     Artist { uri: String },
     Show { uri: String },
     Lyrics { track_uri: String },
-    Canvas { track_uri: String },
     TrackTempo { track_uri: String },
     CheckSaved { uris: Vec<String> },
     SetLiked { track_uri: String, liked: bool },
@@ -467,12 +466,14 @@ impl MobileEngine {
         let api = ApiClient::from_session(&session);
         let sp = SpClient::new(api.clone());
         let pf = Pathfinder::new(api.clone());
-        let player = Player::spawn(session.clone());
+        let prefs = user_data::load_preferences();
+        let cache_limit_bytes = prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024;
+        let cache = AudioCache::new(AudioCache::default_dir().dir(), cache_limit_bytes);
+        let player = Player::spawn_with(session.clone(), cache);
         let on_change_cb = self.on_change.read().ok().and_then(|g| g.clone());
         if let Some(cb) = on_change_cb.clone() {
             player.on_playback_change(move || cb());
         }
-        let prefs = user_data::load_preferences();
         player.set_volume(prefs.volume.clamp(0.0, 1.0));
         player.set_shuffle(prefs.shuffle);
         player.set_repeat(match prefs.repeat.as_str() {
@@ -777,13 +778,8 @@ impl MobileEngine {
                 let (api, _, _, _) = self.require_clients()?;
                 let data = match self.run_async(lyrics::load_lyrics(&api, &track_uri)) {
                     Ok(d) => d,
-                    Err(e) => {
-                        let lower = e.to_ascii_lowercase();
-                        if lower.contains("404") || lower.contains("not found") || lower.contains("no lyrics") {
-                            return to_val(empty_lyrics_dto());
-                        }
-                        return Err(e);
-                    }
+                    Err(e) if is_lyrics_not_found(&e) => return to_val(empty_lyrics_dto()),
+                    Err(e) => return Err(e),
                 };
                 let raw_lines: Vec<String> = data.lines.iter().map(|l| l.words.clone()).collect();
                 let (want_furi, want_roman) =
@@ -794,14 +790,6 @@ impl MobileEngine {
                     Vec::new()
                 };
                 to_val(LyricsDto::from_with_readings(&data, &computed, want_furi, want_roman))
-            }
-            Command::Canvas { track_uri } => {
-                let (_, _, pf, _) = self.require_clients()?;
-                let info = self.run_async(canvas::load_canvas(&pf, &track_uri))?;
-                Ok(json!({
-                    "url": info.as_ref().and_then(|c| c.url.clone()),
-                    "kind": info.as_ref().map(|c| c.kind.clone()).unwrap_or_default(),
-                }))
             }
             Command::TrackTempo { track_uri } => {
                 let (_, sp, _, _) = self.require_clients()?;
@@ -1330,7 +1318,7 @@ impl MobileEngine {
             }
             Command::StorageInfo => {
                 let cache = AudioCache::default_dir();
-                let cache_bytes = dir_size_bytes(cache.dir());
+                let cache_bytes = transient_cache_bytes(cache.dir());
                 let prefs = user_data::load_preferences();
                 let manifest = OfflineManifest::load_default();
                 let mut uris: Vec<String> = manifest.playlists.keys().cloned().collect();
@@ -1351,21 +1339,20 @@ impl MobileEngine {
             }
             Command::ClearCache => {
                 let cache = AudioCache::default_dir();
-                // Keep pinned offline downloads intact while clearing transient cache files.
+                // Remove only top-level transient `.ogg` / `.fmt` cache entries; keep `pinned/` intact.
                 if let Ok(entries) = std::fs::read_dir(cache.dir()) {
                     for entry in entries.flatten() {
                         let p = entry.path();
-                        let name = entry.file_name();
-                        let s = name.to_string_lossy();
-                        if s.starts_with("pinned") || s == "pins" {
+                        if !p.is_file() {
                             continue;
                         }
-                        if p.is_file() {
+                        let ext = p.extension().and_then(|e| e.to_str());
+                        if matches!(ext, Some("ogg" | "fmt" | "tmp")) {
                             let _ = std::fs::remove_file(&p);
                         }
                     }
                 }
-                Ok(json!({ "cache_bytes": dir_size_bytes(cache.dir()) }))
+                Ok(json!({ "cache_bytes": transient_cache_bytes(cache.dir()) }))
             }
             Command::DownloadContext { uri, title, kind } => {
                 let (api, sp, pf, viewer) = self.require_clients()?;
@@ -1423,22 +1410,57 @@ impl MobileEngine {
                         }
                         let cache = AudioCache::default_dir();
                         let dl_sp = SpClient::new(api.clone()).with_quality(dl_quality);
-                        for (idx, t_uri) in uris.iter().enumerate() {
-                            if !cache.is_pinned(t_uri) {
-                                if let Some((fmt, data)) = cache.get_for_download(t_uri, dl_quality)
-                                {
-                                    cache.put_pinned(t_uri, fmt, downloads::playable_ogg(&data))?;
-                                } else {
-                                    let (fmt, data) = dl_sp.fetch_decrypted_ogg(t_uri).await?;
-                                    cache.put_pinned(t_uri, fmt, downloads::playable_ogg(&data))?;
+                        let mut saved = 0usize;
+                        let mut failed = 0usize;
+                        let mut last_err: Option<rustify_core::SpotifyError> = None;
+                        for t_uri in &uris {
+                            let track_res = if cache.is_pinned(t_uri) {
+                                Ok(())
+                            } else if let Some((fmt, data)) = cache.get_for_download(t_uri, dl_quality)
+                            {
+                                cache.put_pinned(t_uri, fmt, downloads::playable_ogg(&data))
+                            } else {
+                                match dl_sp.fetch_decrypted_ogg(t_uri).await {
+                                    Ok((fmt, data)) => {
+                                        cache.put_pinned(t_uri, fmt, downloads::playable_ogg(&data))
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            };
+                            match track_res {
+                                Ok(()) => saved += 1,
+                                Err(e) => {
+                                    failed += 1;
+                                    last_err = Some(e);
                                 }
                             }
                             let mut p = prog_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            p.done = idx + 1;
+                            p.done = saved + failed;
                         }
                         let mut manifest = OfflineManifest::load_default();
+                        if saved == 0 && !uris.is_empty() {
+                            // Prune any orphaned pins not belonging to existing saved manifests.
+                            let keep: std::collections::HashSet<String> = manifest
+                                .playlists
+                                .values()
+                                .flat_map(|pl| pl.download_uris())
+                                .map(|u| AudioCache::pin_key(&u))
+                                .collect();
+                            cache.remove_pins_not_in(&keep);
+                            return Err(last_err.unwrap_or_else(|| {
+                                rustify_core::SpotifyError::Io(std::io::Error::other(
+                                    "Could not download any tracks",
+                                ))
+                            }));
+                        }
                         manifest.insert(snapshot);
                         manifest.save_default()?;
+                        if failed > 0 {
+                            let mut p = prog_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            p.error = Some(format!(
+                                "Downloaded {saved} tracks ({failed} unavailable)"
+                            ));
+                        }
                         Ok::<(), rustify_core::SpotifyError>(())
                     }
                     .await;
@@ -1538,6 +1560,17 @@ impl MobileEngine {
                     password,
                 };
                 proxy::set(settings.clone()).map_err(|e| e.to_string())?;
+                // Rebuild active HTTP clients, Player loader, and Connect socket so traffic never bypasses the new proxy.
+                let was_signed_in = self
+                    .signed_in
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if was_signed_in {
+                    if let Ok(session) = self.run_async(AuthSession::from_default()) {
+                        self.activate_session(session);
+                    }
+                }
                 to_val(ProxyDto::from(&settings))
             }
             Command::ConnectStatus => {
@@ -1608,6 +1641,11 @@ fn to_val<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
+pub(crate) fn is_lyrics_not_found(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("404") || lower.contains("not found") || lower.contains("no lyrics")
+}
+
 fn empty_lyrics_dto() -> LyricsDto {
     LyricsDto {
         sync_type: "NONE".into(),
@@ -1620,21 +1658,33 @@ fn empty_lyrics_dto() -> LyricsDto {
     }
 }
 
-fn offline_playlist_fallback(uri: &str) -> Option<catalog::PlaylistPage> {
-    let manifest = OfflineManifest::load_default();
+pub(crate) fn offline_playlist_fallback_from(
+    manifest: &OfflineManifest,
+    uri: &str,
+) -> Option<catalog::PlaylistPage> {
     let canon = downloads::canonical_uri(uri);
     manifest.playlists.get(&canon).map(|p| p.to_page())
 }
 
-fn offline_album_fallback(uri: &str) -> Option<catalog::AlbumPage> {
-    let manifest = OfflineManifest::load_default();
+pub(crate) fn offline_album_fallback_from(
+    manifest: &OfflineManifest,
+    uri: &str,
+) -> Option<catalog::AlbumPage> {
     let canon = downloads::canonical_uri(uri);
     manifest.playlists.get(&canon).map(|p| p.to_album())
 }
 
+fn offline_playlist_fallback(uri: &str) -> Option<catalog::PlaylistPage> {
+    offline_playlist_fallback_from(&OfflineManifest::load_default(), uri)
+}
+
+fn offline_album_fallback(uri: &str) -> Option<catalog::AlbumPage> {
+    offline_album_fallback_from(&OfflineManifest::load_default(), uri)
+}
+
 /// Exact desktop frequency edge mapping (`crates/rustify/src/equalizer.rs::frequency`):
 /// 5 reactive capsule bars per EQ band (30 in Basic, 60 in Pro).
-fn desktop_spectrum_edges(indices: &[usize], bars: usize) -> Vec<f32> {
+pub(crate) fn desktop_spectrum_edges(indices: &[usize], bars: usize) -> Vec<f32> {
     let freq_at = |x: f32| -> f32 {
         let i = (x.floor().max(0.0) as usize).min(indices.len() - 2);
         let a = PRO_FREQ[indices[i]];
@@ -1699,17 +1749,20 @@ pub(crate) fn build_mix_transition(preset: &str, bars: u8, fx: &str, loop_style:
     t
 }
 
-fn dir_size_bytes(path: &Path) -> u64 {
+/// Counts only clearable transient streaming cache files (`.ogg` / `.fmt`), excluding `pinned/` offline downloads.
+pub(crate) fn transient_cache_bytes(path: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
         return 0;
     };
     let mut total = 0u64;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() {
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p.extension().and_then(|e| e.to_str());
+        if matches!(ext, Some("ogg" | "fmt")) {
             total = total.saturating_add(entry.metadata().map_or(0, |m| m.len()));
-        } else if p.is_dir() {
-            total = total.saturating_add(dir_size_bytes(&p));
         }
     }
     total

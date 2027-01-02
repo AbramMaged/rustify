@@ -68,6 +68,7 @@ fun SettingsScreen(
     sampleRate: Int,
     vm: RustifyViewModel,
     bottomPadding: PaddingValues,
+    onScanLocal: () -> Unit = vm::scanLocalFiles,
 ) {
     val theme = LocalRustifyTheme.current
     val connect by vm.connect.collectAsState()
@@ -245,12 +246,6 @@ fun SettingsScreen(
                     checked = extras.autoplay,
                     onCheckedChange = { vm.setPlaybackToggles(autoplay = it) },
                 )
-                SettingToggleRow(
-                    title = "Canvas in Now Playing",
-                    subtitle = "Show looping visuals when available",
-                    checked = appearance.canvasEnabled,
-                    onCheckedChange = { on -> vm.updateAppearance { it.copy(canvasEnabled = on) } },
-                )
             }
         }
 
@@ -279,10 +274,10 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOpen,
                     title = "Local music & exported songs",
                     subtitle = "${ui.localTracks.size} local files · Tap to scan Music/Rustify & Downloads",
-                    onClick = vm::scanLocalFiles,
+                    onClick = onScanLocal,
                 )
                 Text(
-                    "Save folder: ${vm.localExportDir().absolutePath}",
+                    "Exports to Music/Rustify (survives uninstall on Android 10+)",
                     style = MaterialTheme.typography.labelMedium,
                     color = theme.textSecondary,
                 )

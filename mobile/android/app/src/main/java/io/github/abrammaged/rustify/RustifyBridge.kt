@@ -276,11 +276,6 @@ object RustifyBridge {
     suspend fun loadShow(uri: String): Result<ShowPage> =
         invoke("show") { put("uri", uri) }.map(ShowPage::fromJson)
 
-    suspend fun loadCanvas(trackUri: String): Result<String?> =
-        invoke("canvas") { put("track_uri", trackUri) }.map { o ->
-            if (o.isNull("url")) null else o.optString("url").takeIf { it.isNotEmpty() }
-        }
-
     suspend fun loadTrackTempo(trackUri: String): Result<TrackTempo> =
         invoke("track_tempo") { put("track_uri", trackUri) }.map(TrackTempo::fromJson)
 
@@ -392,11 +387,15 @@ object RustifyBridge {
             (0 until arr.length()).map { LibraryItem.fromJson(arr.getJSONObject(it)) }
         }
 
-    suspend fun exportTrack(track: Track, folder: String): Result<String> =
+    suspend fun exportTrack(track: Track, folder: String): Result<Pair<String, String>> =
         invoke("export_track") {
             put("track", track.toJson())
             put("folder", folder)
-        }.map { it.optString("file_name").ifBlank { it.optString("path") } }
+        }.map { o ->
+            val path = o.optString("path")
+            val name = o.optString("file_name").ifBlank { File(path).name }
+            name to path
+        }
 
     suspend fun loadLocalFiles(): Result<List<Track>> =
         invoke("local_files").map { data ->

@@ -1,6 +1,10 @@
 //! Spotify Connect receiver, controller, and playback history/presence sync for mobile.
 //!
-//! Shares `crates/rustify/src/connect/wire.proto` and implements:
+//! shortcut: keeps its own copy of the Connect protocol alongside `crates/rustify/src/connect/`
+//! (sharing only `wire.proto`) so mobile PRs avoid touching desktop UI-coupled `crates/rustify`;
+//! consolidate into a shared `rustify-connect` crate once upstream decouples desktop Connect.
+//!
+//! Implements:
 //! 1. Play history (`gabo-receiver-service`), live social/Discord-Spotify presence (`presence2`),
 //!    and Recently Played sync (`herodotus`).
 //! 2. Live Spotify Connect via Dealer WebSocket + `connect-state/v1` (`DeviceType::SMARTPHONE`)
@@ -1433,7 +1437,7 @@ async fn apply_remote_command(c: &Value, resolver: &Resolver, player: &Player) -
 // Play history (`gabo`), live presence (`presence2`), and Recently Played (`herodotus`)
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct SavedEventMeta {
     installation_id: String,
     sequence: u64,
@@ -1560,7 +1564,9 @@ impl EventSender {
         if saved.sequence == 0 {
             saved.sequence = 1;
         }
-        let _ = std::fs::write(&path, serde_json::to_vec(&saved).unwrap_or_default());
+        if let Ok(bytes) = serde_json::to_vec(&saved) {
+            let _ = user_data::write_settings(&path, &bytes);
+        }
         Self {
             session: session.clone(),
             http,
@@ -1582,16 +1588,21 @@ impl EventSender {
         let Ok(token) = self.session.token().await else {
             return;
         };
-        let (seq1, seq2) = {
+        let (seq1, seq2, snapshot) = {
             let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
             let s1 = saved.sequence.max(1);
             saved.sequence = s1.wrapping_add(1).max(1);
             let s2 = saved.sequence;
             saved.sequence = s2.wrapping_add(1).max(1);
-            let path = user_data::data_dir().join("event_sender.json");
-            let _ = std::fs::write(&path, serde_json::to_vec(&*saved).unwrap_or_default());
-            (s1, s2)
+            (s1, s2, saved.clone())
         };
+        let _ = tokio::task::spawn_blocking(move || {
+            let path = user_data::data_dir().join("event_sender.json");
+            if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+                let _ = user_data::write_settings(&path, &bytes);
+            }
+        })
+        .await;
         let mut seq_input = Vec::with_capacity(self.install.len() + 1 + username.len());
         seq_input.extend_from_slice(&self.install);
         seq_input.push(b'_');

@@ -45,6 +45,7 @@ class PlaybackService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
     private var resumedAfterFocusLoss = false
+    private var wasDucked = false
     private var volumeBeforeDuck = 1f
     private var isForeground = false
 
@@ -66,6 +67,7 @@ class PlaybackService : Service() {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 resumedAfterFocusLoss = false
+                wasDucked = false
                 scope.launch { RustifyBridge.setPaused(true).onSuccess(::refreshNotification) }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -80,15 +82,20 @@ class PlaybackService : Service() {
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 scope.launch {
-                    val snap = RustifyBridge.snapshot()
-                    volumeBeforeDuck = snap.volume
+                    if (!wasDucked) {
+                        volumeBeforeDuck = RustifyBridge.snapshot().volume
+                        wasDucked = true
+                    }
                     RustifyBridge.setVolume((volumeBeforeDuck * 0.25f).coerceIn(0.05f, 1f))
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
                 scope.launch {
-                    RustifyBridge.setVolume(volumeBeforeDuck)
+                    if (wasDucked) {
+                        wasDucked = false
+                        RustifyBridge.setVolume(volumeBeforeDuck)
+                    }
                     if (resumedAfterFocusLoss) {
                         resumedAfterFocusLoss = false
                         RustifyBridge.setPaused(false).onSuccess(::refreshNotification)

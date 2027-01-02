@@ -1,11 +1,16 @@
 package io.github.abrammaged.rustify
 
 import android.app.Application
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
+import android.provider.MediaStore
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
@@ -368,6 +373,8 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         detailCache.clear()
         viewModelScope.launch {
             RustifyBridge.logout()
+            val app = getApplication<Application>()
+            runCatching { app.stopService(Intent(app, PlaybackService::class.java)) }
             _playback.value = PlayerSnapshot.empty()
             _positionMs.value = 0L
             _connect.value = ConnectState(enabled = false, connected = false, status = "Signed out")
@@ -443,10 +450,6 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> Unit
         }
-    }
-
-    fun setDevicesSheetOpen(open: Boolean) {
-        openSheet(if (open) ActiveSheet.Devices else null)
     }
 
     fun refreshDevices() {
@@ -577,14 +580,56 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             val dir = localExportDir()
             showToast("Saving \"${track.title}\" to device…")
             RustifyBridge.exportTrack(track, dir.absolutePath)
-                .onSuccess { fileName ->
-                    showToast("Saved $fileName")
+                .onSuccess { (fileName, fullPath) ->
+                    val savedPublic = publishToPublicMusicStore(fileName, fullPath, track)
+                    showToast(
+                        if (savedPublic) "Saved $fileName to Music/Rustify"
+                        else "Saved $fileName"
+                    )
                     loadLocalFiles()
                 }
                 .onFailure { err ->
                     showToast(err.message ?: "Could not save track to device")
                 }
         }
+    }
+
+    /**
+     * Copies exported audio into Android's public MediaStore (`Music/Rustify`) on API 29+
+     * so exported tracks survive app uninstall and appear in system music players without
+     * needing legacy storage permissions.
+     */
+    private suspend fun publishToPublicMusicStore(
+        fileName: String,
+        sourcePath: String,
+        track: Track,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+        val src = File(sourcePath)
+        if (!src.isFile) return@withContext false
+        runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            val mime = if (fileName.endsWith(".flac", ignoreCase = true)) "audio/flac" else "audio/ogg"
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Audio.Media.TITLE, track.title)
+                put(MediaStore.Audio.Media.ARTIST, track.artists)
+                track.albumName?.let { put(MediaStore.Audio.Media.ALBUM, it) }
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Rustify")
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return@runCatching false
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: return@runCatching false
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        }.getOrDefault(false)
     }
 
     fun setLibrarySort(sort: String) {
