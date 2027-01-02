@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome 5-bar Rustify status-bar notification mark -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.38,9.41 A0.9,0.9 0 0,1 7.28,10.31 L7.28,13.69 A0.9,0.9 0 0,1 5.48,13.69 L5.48,10.31 A0.9,0.9 0 0,1 6.38,9.41 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M9.19,7.72 A0.9,0.9 0 0,1 10.09,8.62 L10.09,15.38 A0.9,0.9 0 0,1 8.29,15.38 L8.29,8.62 A0.9,0.9 0 0,1 9.19,7.72 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12.00,6.04 A0.9,0.9 0 0,1 12.90,6.94 L12.90,17.06 A0.9,0.9 0 0,1 11.10,17.06 L11.10,6.94 A0.9,0.9 0 0,1 12.00,6.04 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14.81,8.29 A0.9,0.9 0 0,1 15.71,9.19 L15.71,14.81 A0.9,0.9 0 0,1 13.91,14.81 L13.91,9.19 A0.9,0.9 0 0,1 14.81,8.29 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M17.62,9.69 A0.9,0.9 0 0,1 18.52,10.59 L18.52,13.41 A0.9,0.9 0 0,1 16.72,13.41 L16.72,10.59 A0.9,0.9 0 0,1 17.62,9.69 Z" />
+</vector>

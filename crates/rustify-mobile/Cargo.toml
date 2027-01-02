@@ -1,0 +1,37 @@
+[package]
+name = "rustify-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+name = "rustify_mobile"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustify-core = { path = "../rustify-core" }
+rustify-player = { path = "../rustify-player" }
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["time"] }
+ring = "0.17"
+protobuf = "3.7"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", features = ["sink"] }
+flate2 = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["default-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls"] }
+jni = "0.22"
+ndk-context = "0.1"
+
+[build-dependencies]
+protobuf-codegen = "3.7"

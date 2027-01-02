@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Exact 5-bar Rustify waveform scaled from assets/macos/Rustify.icon/Assets/*.svg -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.80"
+        android:pathData="M33.75,44.68 A3.225,3.225 0 0,1 36.97,47.91 L36.97,60.09 A3.225,3.225 0 0,1 30.52,60.09 L30.52,47.91 A3.225,3.225 0 0,1 33.75,44.68 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.92"
+        android:pathData="M43.87,38.61 A3.225,3.225 0 0,1 47.10,41.83 L47.10,66.16 A3.225,3.225 0 0,1 40.65,66.16 L40.65,41.83 A3.225,3.225 0 0,1 43.87,38.61 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54.00,32.53 A3.225,3.225 0 0,1 57.22,35.76 L57.22,72.24 A3.225,3.225 0 0,1 50.77,72.24 L50.77,35.76 A3.225,3.225 0 0,1 54.00,32.53 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.92"
+        android:pathData="M64.12,40.63 A3.225,3.225 0 0,1 67.35,43.86 L67.35,64.14 A3.225,3.225 0 0,1 60.90,64.14 L60.90,43.86 A3.225,3.225 0 0,1 64.12,40.63 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.80"
+        android:pathData="M74.25,45.70 A3.225,3.225 0 0,1 77.47,48.92 L77.47,59.08 A3.225,3.225 0 0,1 71.02,59.08 L71.02,48.92 A3.225,3.225 0 0,1 74.25,45.70 Z" />
+</vector>
