@@ -1,8 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.isFile) f.inputStream().use(::load)
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "io.github.abrammaged.rustify"
@@ -12,18 +23,43 @@ android {
         applicationId = "io.github.abrammaged.rustify"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.4-android.1"
+        versionCode = 2
+        versionName = "0.2.4-beta.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    val releaseStorePath = signingProp("storeFile", "RUSTIFY_KEYSTORE_PATH")
+    val releaseStorePass = signingProp("storePassword", "RUSTIFY_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = signingProp("keyAlias", "RUSTIFY_KEY_ALIAS")
+    val releaseKeyPass = signingProp("keyPassword", "RUSTIFY_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+        !releaseStorePass.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPass.isNullOrBlank() &&
+        rootProject.file(releaseStorePath).isFile
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // shortcut: uses debug signing for local phone testing until a release keystore is configured.
-            signingConfig = signingConfigs.getByName("debug")
+            // Uses local/CI release keystore when configured; falls back to debug for local contributor builds.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
