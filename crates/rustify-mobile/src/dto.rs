@@ -2,15 +2,19 @@
 
 use rustify_core::actions::UserProfile;
 use rustify_core::catalog::{
-    AlbumPage, ArtistPage, Card, EntityKind, HomeChip, HomeData, HomeSection, LibraryItem,
-    LibraryKind, LibraryV3, PlaylistPage, SearchData, Track,
+    AlbumPage, ArtistPage, BrowseCard, Card, EntityKind, GenrePage, HomeChip, HomeData,
+    HomeSection, LibraryItem, LibraryKind, LibraryV3, PlaylistPage, RecentItem, SearchData, Track,
 };
 use rustify_core::login::DeviceCode;
-use rustify_core::lyrics::{LyricLine, Lyrics};
+use rustify_core::lyrics::{LyricLine, Lyrics, Syllable};
+use rustify_core::mix::Tempo;
+use rustify_core::podcast::{Episode, ShowPage};
+use rustify_core::proxy::{ProxyMode, ProxySettings};
+use rustify_core::readings::{LineReading, Ruby};
 use rustify_core::spclient::AudioQuality;
 use rustify_player::{
-    EqConfig, EqEffect, PlayerState, RepeatMode, UpcomingItem, UpcomingSource, VolumeLevel, BASIC,
-    EQ_MAX_DB,
+    AbRepeat, EqConfig, EqEffect, PlayerState, RepeatMode, UpcomingItem, UpcomingSource,
+    VolumeLevel, BASIC, EQ_MAX_DB,
 };
 use serde::{Deserialize, Serialize};
 
@@ -412,18 +416,60 @@ impl From<&ArtistPage> for ArtistDto {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct SyllableDto {
+    pub start: usize,
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
+}
+
+impl From<&Syllable> for SyllableDto {
+    fn from(s: &Syllable) -> Self {
+        Self {
+            start: s.start,
+            start_ms: s.start_ms,
+            end_ms: s.end_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RubyDto {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+impl From<&Ruby> for RubyDto {
+    fn from(r: &Ruby) -> Self {
+        Self {
+            start: r.start,
+            end: r.end,
+            text: r.text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct LyricLineDto {
     pub start_ms: u64,
     pub end_ms: Option<u64>,
     pub words: String,
+    pub syllables: Vec<SyllableDto>,
+    pub ruby: Vec<RubyDto>,
+    pub roman: String,
 }
 
-impl From<&LyricLine> for LyricLineDto {
-    fn from(l: &LyricLine) -> Self {
+impl LyricLineDto {
+    pub fn from_with_reading(l: &LyricLine, reading: Option<&LineReading>) -> Self {
         Self {
             start_ms: l.start_ms,
             end_ms: l.end_ms,
             words: l.words.clone(),
+            syllables: l.syllables.iter().map(SyllableDto::from).collect(),
+            ruby: reading
+                .map(|r| r.ruby.iter().map(RubyDto::from).collect())
+                .unwrap_or_default(),
+            roman: reading.map(|r| r.roman.clone()).unwrap_or_default(),
         }
     }
 }
@@ -433,16 +479,28 @@ pub struct LyricsDto {
     pub sync_type: String,
     pub provider: Option<String>,
     pub is_rtl: bool,
+    pub has_syllables: bool,
+    pub has_furigana: bool,
+    pub has_roman: bool,
     pub lines: Vec<LyricLineDto>,
 }
 
-impl From<&Lyrics> for LyricsDto {
-    fn from(l: &Lyrics) -> Self {
+impl LyricsDto {
+    pub fn from_with_readings(l: &Lyrics, readings: &[LineReading], furigana: bool, roman: bool) -> Self {
+        let has_syllables = l.lines.iter().any(|line| !line.syllables.is_empty());
         Self {
             sync_type: l.sync_type.clone(),
             provider: l.provider_display_name.clone().or_else(|| l.provider.clone()),
             is_rtl: l.is_rtl,
-            lines: l.lines.iter().map(LyricLineDto::from).collect(),
+            has_syllables,
+            has_furigana: furigana,
+            has_roman: roman,
+            lines: l
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| LyricLineDto::from_with_reading(line, readings.get(i)))
+                .collect(),
         }
     }
 }
@@ -481,7 +539,13 @@ pub struct PlayerSnapshotDto {
     pub duration_ms: u64,
     pub volume: f32,
     pub shuffle: bool,
+    pub smart_shuffle: bool,
+    pub auto_advance: bool,
+    pub autoplay: bool,
     pub repeat: String,
+    pub pace: f32,
+    pub ab_a_ms: Option<u64>,
+    pub ab_b_ms: Option<u64>,
     pub format_label: String,
     pub sample_rate: u32,
     pub error: Option<String>,
@@ -504,7 +568,13 @@ impl PlayerSnapshotDto {
             duration_ms: 0,
             volume: 1.0,
             shuffle: false,
+            smart_shuffle: false,
+            auto_advance: true,
+            autoplay: true,
             repeat: "off".into(),
+            pace: 1.0,
+            ab_a_ms: None,
+            ab_b_ms: None,
             format_label: String::new(),
             sample_rate: 0,
             error: None,
@@ -519,6 +589,11 @@ impl PlayerSnapshotDto {
             RepeatMode::Context => "context",
             RepeatMode::Track => "track",
         };
+        let (ab_a_ms, ab_b_ms) = match state.ab_repeat {
+            AbRepeat::Off => (None, None),
+            AbRepeat::Start(a) => (Some(a), None),
+            AbRepeat::Active { start_ms, end_ms } => (Some(start_ms), Some(end_ms)),
+        };
         Self {
             signed_in: true,
             now_playing: state.now_playing.as_ref().map(TrackDto::from),
@@ -532,13 +607,279 @@ impl PlayerSnapshotDto {
             duration_ms: state.duration_ms,
             volume: state.volume,
             shuffle: state.shuffle,
+            smart_shuffle: state.smart_shuffle,
+            auto_advance: state.auto_advance,
+            autoplay: state.autoplay,
             repeat: repeat.into(),
+            pace: state.pace,
+            ab_a_ms,
+            ab_b_ms,
             format_label: state.format_label.clone(),
             sample_rate: state.sample_rate,
             error: state.error.clone(),
             notice: state.notice.clone(),
             upcoming: state.upcoming.iter().take(40).map(UpcomingDto::from).collect(),
         }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ColorThemeDto {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub bg_top: u32,
+    pub bg_bottom: u32,
+    pub bg_glow: u32,
+    pub accent: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub faint: u32,
+    pub ink: u32,
+    pub surface_bg: u32,
+    pub surface_border: u32,
+    pub play_bg: u32,
+    pub play_color: u32,
+    pub button_bg: u32,
+    pub button_active_bg: u32,
+    pub button_active_color: u32,
+    pub glass_tint: f32,
+    pub wallpaper_opacity: f32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BrowseCardDto {
+    pub uri: String,
+    pub title: String,
+    pub color: u32,
+    pub art_url: Option<String>,
+}
+
+impl From<&BrowseCard> for BrowseCardDto {
+    fn from(b: &BrowseCard) -> Self {
+        Self {
+            uri: b.uri.clone(),
+            title: b.title.clone(),
+            color: b.color,
+            art_url: b.art.pick(300),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GenrePageDto {
+    pub title: String,
+    pub subtitle: String,
+    pub color: Option<u32>,
+    pub tiles: Vec<BrowseCardDto>,
+    pub sections: Vec<HomeSectionDto>,
+}
+
+impl From<&GenrePage> for GenrePageDto {
+    fn from(g: &GenrePage) -> Self {
+        let mut tiles = Vec::new();
+        let mut sections = Vec::new();
+        for s in &g.sections {
+            for t in &s.tiles {
+                tiles.push(BrowseCardDto::from(t));
+            }
+            if !s.shelf.cards.is_empty() {
+                sections.push(HomeSectionDto::from(&s.shelf));
+            }
+        }
+        Self {
+            title: g.title.clone(),
+            subtitle: g.subtitle.clone(),
+            color: g.color,
+            tiles,
+            sections,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecentItemDto {
+    pub uri: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub art_url: Option<String>,
+    pub color: Option<u32>,
+    pub added_at: String,
+}
+
+impl From<&RecentItem> for RecentItemDto {
+    fn from(r: &RecentItem) -> Self {
+        Self {
+            uri: r.uri.clone(),
+            kind: entity_kind_str(r.kind).into(),
+            title: r.title.clone(),
+            subtitle: r.subtitle.clone(),
+            art_url: r.art.pick(300),
+            color: r.color,
+            added_at: r.added_at.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EpisodeDto {
+    pub uri: String,
+    pub name: String,
+    pub show_uri: String,
+    pub show_name: String,
+    pub description: String,
+    pub duration_ms: u64,
+    pub release_date: String,
+    pub art_url: Option<String>,
+    pub played_ms: u64,
+    pub finished: bool,
+    pub track: TrackDto,
+}
+
+impl From<&Episode> for EpisodeDto {
+    fn from(e: &Episode) -> Self {
+        let t = e.as_track();
+        Self {
+            uri: e.uri.clone(),
+            name: e.name.clone(),
+            show_uri: e.show_uri.clone(),
+            show_name: e.show_name.clone(),
+            description: e.description.clone(),
+            duration_ms: e.duration_ms,
+            release_date: e.release_date.clone(),
+            art_url: e.art.pick(300),
+            played_ms: e.played_ms,
+            finished: e.finished,
+            track: TrackDto::from(&t),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShowPageDto {
+    pub uri: String,
+    pub name: String,
+    pub publisher: String,
+    pub description: String,
+    pub art_url: Option<String>,
+    pub color: Option<u32>,
+    pub total_episodes: u64,
+    pub episodes: Vec<EpisodeDto>,
+}
+
+impl From<&ShowPage> for ShowPageDto {
+    fn from(p: &ShowPage) -> Self {
+        Self {
+            uri: p.show.uri.clone(),
+            name: p.show.name.clone(),
+            publisher: p.show.publisher.clone(),
+            description: p.show.description.clone(),
+            art_url: p.show.art.pick(600),
+            color: p.show.color,
+            total_episodes: p.total_episodes,
+            episodes: p.episodes.iter().map(EpisodeDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TrackTempoDto {
+    pub uri: String,
+    pub bpm: f32,
+    pub key: String,
+    pub color: Option<u32>,
+}
+
+impl TrackTempoDto {
+    pub fn from_tempo(uri: String, t: &Tempo) -> Self {
+        Self {
+            uri,
+            bpm: t.bpm,
+            key: t.key.clone(),
+            color: t.color,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlaybackExtrasDto {
+    pub smart_shuffle: bool,
+    pub auto_advance: bool,
+    pub autoplay: bool,
+    pub transpose_all: i8,
+    pub transpose_song: i8,
+    pub pace_unit: String,
+    pub pace_all: f32,
+    pub pace_all_bpm: Option<f32>,
+    pub pace_song: f32,
+    pub vinyl: bool,
+    pub podcast_pace: f32,
+    pub mix_enabled: bool,
+    pub mix_preset: String,
+    pub mix_bars: u8,
+    pub mix_fx: String,
+    pub mix_loop: String,
+    pub download_quality: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StorageInfoDto {
+    pub cache_bytes: u64,
+    pub cache_limit_mb: u64,
+    pub downloaded_count: usize,
+    pub downloaded_uris: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct DownloadProgressDto {
+    pub active: bool,
+    pub uri: String,
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProxyDto {
+    pub mode: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+}
+
+impl From<&ProxySettings> for ProxyDto {
+    fn from(p: &ProxySettings) -> Self {
+        Self {
+            mode: proxy_mode_to_str(p.mode).into(),
+            host: p.host.clone(),
+            port: p.port,
+            username: p.username.clone(),
+            password: p.password.clone(),
+        }
+    }
+}
+
+pub fn proxy_mode_to_str(m: ProxyMode) -> &'static str {
+    match m {
+        ProxyMode::Auto => "auto",
+        ProxyMode::Off => "off",
+        ProxyMode::Http => "http",
+        ProxyMode::Socks4 => "socks4",
+        ProxyMode::Socks5 => "socks5",
+    }
+}
+
+pub fn proxy_mode_from_str(s: &str) -> ProxyMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => ProxyMode::Off,
+        "http" => ProxyMode::Http,
+        "socks4" => ProxyMode::Socks4,
+        "socks5" => ProxyMode::Socks5,
+        _ => ProxyMode::Auto,
     }
 }
 

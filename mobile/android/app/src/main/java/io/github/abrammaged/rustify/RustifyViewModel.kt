@@ -16,13 +16,39 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class MainTab { Home, Search, Library, Settings }
+enum class MainTab { Home, Search, Library }
 
 @Immutable
 sealed interface DetailRoute {
-    data class Playlist(val uri: String, val title: String) : DetailRoute
-    data class Album(val uri: String, val title: String) : DetailRoute
-    data class Artist(val uri: String, val title: String) : DetailRoute
+    val headerTitle: String
+
+    data class Playlist(val uri: String, val title: String) : DetailRoute {
+        override val headerTitle: String get() = title
+    }
+    data class Album(val uri: String, val title: String) : DetailRoute {
+        override val headerTitle: String get() = title
+    }
+    data class Artist(val uri: String, val title: String) : DetailRoute {
+        override val headerTitle: String get() = title
+    }
+    data class Show(val uri: String, val title: String) : DetailRoute {
+        override val headerTitle: String get() = title
+    }
+    data class Genre(val uri: String, val title: String) : DetailRoute {
+        override val headerTitle: String get() = title
+    }
+    data object Recents : DetailRoute {
+        override val headerTitle: String get() = "Recents"
+    }
+    data object WhatsNew : DetailRoute {
+        override val headerTitle: String get() = "What's New"
+    }
+    data class Themes(val initialTab: Int = 0) : DetailRoute {
+        override val headerTitle: String get() = if (initialTab == 1) "Appearance" else "Themes"
+    }
+    data object Settings : DetailRoute {
+        override val headerTitle: String get() = "Settings"
+    }
 }
 
 @Immutable
@@ -31,7 +57,25 @@ sealed interface DetailContent {
     data class Playlist(val page: PlaylistPage) : DetailContent
     data class Album(val page: AlbumPage) : DetailContent
     data class Artist(val page: ArtistPage) : DetailContent
+    data class Show(val page: ShowPage) : DetailContent
+    data class Genre(val page: GenrePage) : DetailContent
+    data class Recents(val items: List<RecentItem>) : DetailContent
+    data class WhatsNew(val items: List<WhatsNewItem>) : DetailContent
+    data class Themes(val initialTab: Int) : DetailContent
+    data object Settings : DetailContent
     data class Error(val message: String) : DetailContent
+}
+
+@Immutable
+sealed interface ActiveSheet {
+    data object Devices : ActiveSheet
+    data object Mix : ActiveSheet
+    data object TransposeTempo : ActiveSheet
+    data object Equalizer : ActiveSheet
+    data object SleepTimer : ActiveSheet
+    data object CreatePlaylist : ActiveSheet
+    data class TrackMenu(val track: Track) : ActiveSheet
+    data class AddToPlaylist(val track: Track) : ActiveSheet
 }
 
 @Immutable
@@ -43,9 +87,9 @@ sealed interface AuthUiState {
 }
 
 /**
- * Navigation, browse, and settings state. Playback snapshots and fast-ticking position live on
- * [RustifyViewModel.playback] and [RustifyViewModel.positionMs] so scrolling screens never recompose
- * while audio progresses.
+ * Navigation, browse, and settings state. Fast-ticking playback position, snapshots,
+ * spectrum bars, and appearance preferences live on dedicated StateFlows so scrolling
+ * lists never recompose while audio plays.
  */
 @Immutable
 data class UiState(
@@ -60,14 +104,26 @@ data class UiState(
     val searchQuery: String = "",
     val searchResults: SearchData? = null,
     val searchLoading: Boolean = false,
+    val browseCards: List<BrowseCard> = emptyList(),
+    val browseLoading: Boolean = false,
     val library: List<LibraryItem> = emptyList(),
+    val downloadedLibrary: List<LibraryItem> = emptyList(),
     val libraryFilter: String = "all",
+    val librarySort: String = "recents",
+    val librarySearch: String = "",
     val libraryLoading: Boolean = false,
     val profile: Profile? = null,
     val audioSettings: AudioSettings = AudioSettings(),
+    val playbackExtras: PlaybackExtras = PlaybackExtras(),
+    val currentTempo: TrackTempo? = null,
+    val storageInfo: StorageInfo = StorageInfo(),
+    val proxyConfig: ProxyConfig = ProxyConfig(),
     val playerExpanded: Boolean = false,
-    val devicesSheetOpen: Boolean = false,
+    val activeSheet: ActiveSheet? = null,
+    val sleepTimerEndMs: Long? = null,
+    val sleepAtTrackEnd: Boolean = false,
     val likedTracks: Map<String, Boolean> = emptyMap(),
+    val savedCollections: Map<String, Boolean> = emptyMap(),
     val lyricsVisible: Boolean = false,
     val lyricsTrackUri: String? = null,
     val lyrics: LyricsData? = null,
@@ -89,9 +145,24 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private val _connect = MutableStateFlow(ConnectState())
     val connect: StateFlow<ConnectState> = _connect.asStateFlow()
 
+    private val _appearance = MutableStateFlow(ThemePreferences.load(app))
+    val appearance: StateFlow<UiAppearancePrefs> = _appearance.asStateFlow()
+
+    private val _colorThemes = MutableStateFlow<List<ColorThemeData>>(listOf(ColorThemeData.default()))
+    val colorThemes: StateFlow<List<ColorThemeData>> = _colorThemes.asStateFlow()
+
+    private val _eqSpectrum = MutableStateFlow<List<Float>>(List(24) { 0f })
+    val eqSpectrum: StateFlow<List<Float>> = _eqSpectrum.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow(DownloadProgress())
+    val downloadProgress: StateFlow<DownloadProgress> = _downloadProgress.asStateFlow()
+
     private var loginJob: Job? = null
     private var searchJob: Job? = null
     private var eqDragJob: Job? = null
+    private var spectrumJob: Job? = null
+    private var sleepJob: Job? = null
+    private var downloadPollJob: Job? = null
     private var lastCheckedTrackUri: String? = null
     private var detailSeq: Long = 0
     private val detailCache = LinkedHashMap<DetailRoute, DetailContent>()
@@ -104,8 +175,23 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         RustifyBridge.init(app)
+        loadColorThemes()
         observePlayback()
         restoreSession()
+    }
+
+    private fun loadColorThemes() {
+        viewModelScope.launch {
+            RustifyBridge.loadThemes().onSuccess { list ->
+                if (list.isNotEmpty()) _colorThemes.value = list
+            }
+        }
+    }
+
+    fun updateAppearance(transform: (UiAppearancePrefs) -> UiAppearancePrefs) {
+        val next = transform(_appearance.value)
+        _appearance.value = next
+        ThemePreferences.save(getApplication(), next)
     }
 
     private fun observePlayback() {
@@ -115,7 +201,6 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                 refreshConnectSnapshot()
             }
         }
-        // Smooth local position interpolation with zero JNI/JSON overhead on each tick.
         viewModelScope.launch {
             var resyncTicks = 0
             while (true) {
@@ -126,7 +211,6 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     val est = (posAnchorMs + elapsed).coerceIn(0L, snap.durationMs.coerceAtLeast(0L))
                     _positionMs.value = est
                     resyncTicks += 1
-                    // Periodic low-frequency drift check in case of stalls or external changes.
                     if (resyncTicks >= 16) {
                         resyncTicks = 0
                         applySnapshot(RustifyBridge.snapshot())
@@ -156,13 +240,33 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         if (currUri != prevUri || snap.isOn != prevIsOn) {
             PlaybackService.sync(getApplication(), snap)
         }
+        if (currUri != null && currUri != prevUri && prevUri != null && _ui.value.sleepAtTrackEnd) {
+            _ui.update { it.copy(sleepAtTrackEnd = false) }
+            viewModelScope.launch {
+                RustifyBridge.setPaused(true).onSuccess(::applySnapshot)
+                showToast("Sleep timer paused playback")
+            }
+        }
         if (currUri != null) {
             if (currUri.isNotEmpty() && currUri != lastCheckedTrackUri) {
                 lastCheckedTrackUri = currUri
                 checkLiked(currUri)
+                loadTempoForTrack(currUri)
+                loadPlaybackExtras()
             }
-            if (currUri != prevUri && _ui.value.lyricsVisible) {
+            if (currUri != prevUri && (_ui.value.lyricsVisible || _ui.value.playerExpanded)) {
                 loadLyricsForCurrent()
+            }
+        }
+    }
+
+    private fun loadTempoForTrack(uri: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(currentTempo = null) }
+            RustifyBridge.loadTrackTempo(uri).onSuccess { tempo ->
+                if (_playback.value.nowPlaying?.uri == uri) {
+                    _ui.update { it.copy(currentTempo = tempo) }
+                }
             }
         }
     }
@@ -238,6 +342,8 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         loginJob?.cancel()
+        sleepJob?.cancel()
+        spectrumJob?.cancel()
         detailCache.clear()
         viewModelScope.launch {
             RustifyBridge.logout()
@@ -248,11 +354,35 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun loadProfileAndSettings() {
+    fun loadProfileAndSettings() {
         viewModelScope.launch {
             RustifyBridge.loadProfile().onSuccess { p -> _ui.update { it.copy(profile = p) } }
             RustifyBridge.loadAudioSettings().onSuccess { s -> _ui.update { it.copy(audioSettings = s) } }
+            loadPlaybackExtras()
+            loadStorageInfo()
+            loadProxySettings()
             refreshConnectSnapshot()
+        }
+    }
+
+    fun loadPlaybackExtras() {
+        viewModelScope.launch {
+            RustifyBridge.loadPlaybackExtras().onSuccess { e -> _ui.update { it.copy(playbackExtras = e) } }
+        }
+    }
+
+    fun loadStorageInfo() {
+        viewModelScope.launch {
+            RustifyBridge.loadStorageInfo().onSuccess { s -> _ui.update { it.copy(storageInfo = s) } }
+            RustifyBridge.loadDownloadedLibrary().onSuccess { items ->
+                _ui.update { it.copy(downloadedLibrary = items) }
+            }
+        }
+    }
+
+    private fun loadProxySettings() {
+        viewModelScope.launch {
+            RustifyBridge.loadProxySettings().onSuccess { p -> _ui.update { it.copy(proxyConfig = p) } }
         }
     }
 
@@ -262,11 +392,38 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setDevicesSheetOpen(open: Boolean) {
-        _ui.update { it.copy(devicesSheetOpen = open) }
-        if (open) {
-            refreshDevices()
+    fun openSheet(sheet: ActiveSheet?) {
+        _ui.update { it.copy(activeSheet = sheet) }
+        spectrumJob?.cancel()
+        spectrumJob = null
+        when (sheet) {
+            ActiveSheet.Devices -> refreshDevices()
+            ActiveSheet.Equalizer -> {
+                spectrumJob = viewModelScope.launch {
+                    while (true) {
+                        if (_playback.value.isPlaying) {
+                            RustifyBridge.loadEqSpectrum().onSuccess { bars ->
+                                if (bars.isNotEmpty()) _eqSpectrum.value = bars
+                            }
+                        } else {
+                            _eqSpectrum.value = List(24) { 0f }
+                        }
+                        delay(66)
+                    }
+                }
+            }
+            ActiveSheet.Mix, ActiveSheet.TransposeTempo -> {
+                loadPlaybackExtras()
+                _playback.value.nowPlaying?.uri?.let { uri ->
+                    if (_ui.value.currentTempo?.uri != uri) loadTempoForTrack(uri)
+                }
+            }
+            else -> Unit
         }
+    }
+
+    fun setDevicesSheetOpen(open: Boolean) {
+        openSheet(if (open) ActiveSheet.Devices else null)
     }
 
     fun refreshDevices() {
@@ -301,9 +458,11 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(tab: MainTab) {
         _ui.update { it.copy(tab = tab, detailStack = emptyList(), detailContent = null) }
-        if (tab == MainTab.Home && _ui.value.home == null) loadHome()
-        if (tab == MainTab.Library && _ui.value.library.isEmpty()) loadLibrary()
-        if (tab == MainTab.Settings) loadProfileAndSettings()
+        when (tab) {
+            MainTab.Home -> if (_ui.value.home == null) loadHome()
+            MainTab.Search -> if (_ui.value.browseCards.isEmpty()) loadBrowse()
+            MainTab.Library -> if (_ui.value.library.isEmpty()) loadLibrary()
+        }
     }
 
     fun loadHome(facet: String = _ui.value.homeFacet) {
@@ -315,17 +474,45 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun loadBrowse() {
+        viewModelScope.launch {
+            _ui.update { it.copy(browseLoading = true) }
+            RustifyBridge.loadBrowse()
+                .onSuccess { items -> _ui.update { it.copy(browseCards = items, browseLoading = false) } }
+                .onFailure { _ui.update { it.copy(browseLoading = false) } }
+        }
+    }
+
     fun loadLibrary() {
         viewModelScope.launch {
             _ui.update { it.copy(libraryLoading = true) }
             RustifyBridge.loadLibrary()
-                .onSuccess { items -> _ui.update { it.copy(library = items, libraryLoading = false) } }
+                .onSuccess { items ->
+                    val savedMap = items.associate { it.uri to true }
+                    _ui.update {
+                        it.copy(
+                            library = items,
+                            savedCollections = it.savedCollections + savedMap,
+                            libraryLoading = false,
+                        )
+                    }
+                }
                 .onFailure { _ui.update { it.copy(libraryLoading = false) } }
+            loadStorageInfo()
         }
     }
 
     fun setLibraryFilter(filter: String) {
         _ui.update { it.copy(libraryFilter = filter) }
+        if (filter == "downloaded") loadStorageInfo()
+    }
+
+    fun setLibrarySort(sort: String) {
+        _ui.update { it.copy(librarySort = sort) }
+    }
+
+    fun setLibrarySearch(query: String) {
+        _ui.update { it.copy(librarySearch = query) }
     }
 
     fun onSearchQueryChange(query: String) {
@@ -336,7 +523,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         searchJob = viewModelScope.launch {
-            delay(320)
+            delay(300)
             _ui.update { it.copy(searchLoading = true) }
             RustifyBridge.search(query)
                 .onSuccess { data -> _ui.update { it.copy(searchResults = data, searchLoading = false) } }
@@ -347,22 +534,49 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     fun openCard(card: Card) {
         when {
             card.track != null -> playTrack(card.track)
+            card.kind == "show" || card.uri.startsWith("spotify:show:") ->
+                pushDetail(DetailRoute.Show(card.uri, card.title))
             card.kind == "album" || card.uri.startsWith("spotify:album:") ->
                 pushDetail(DetailRoute.Album(card.uri, card.title))
             card.kind == "artist" || card.uri.startsWith("spotify:artist:") ->
                 pushDetail(DetailRoute.Artist(card.uri, card.title))
             card.kind == "playlist" || card.uri.startsWith("spotify:playlist:") || card.uri.startsWith("spotify:collection") ->
                 pushDetail(DetailRoute.Playlist(card.uri, card.title))
+            card.uri.startsWith("spotify:page:") ->
+                pushDetail(DetailRoute.Genre(card.uri, card.title))
             else -> showToast("Unsupported item: ${card.kind}")
         }
     }
 
+    fun openBrowseCard(card: BrowseCard) {
+        pushDetail(DetailRoute.Genre(card.uri, card.title))
+    }
+
+    fun openRecentItem(item: RecentItem) {
+        when {
+            item.kind == "show" || item.uri.startsWith("spotify:show:") ->
+                pushDetail(DetailRoute.Show(item.uri, item.title))
+            item.kind == "album" || item.uri.startsWith("spotify:album:") ->
+                pushDetail(DetailRoute.Album(item.uri, item.title))
+            item.kind == "artist" || item.uri.startsWith("spotify:artist:") ->
+                pushDetail(DetailRoute.Artist(item.uri, item.title))
+            item.uri.startsWith("spotify:playlist:") || item.uri.startsWith("spotify:collection") ->
+                pushDetail(DetailRoute.Playlist(item.uri, item.title))
+            else -> showToast(item.title)
+        }
+    }
+
     fun openLibraryItem(item: LibraryItem) {
-        when (item.kind) {
-            "liked_songs" -> pushDetail(DetailRoute.Playlist("spotify:collection:tracks", "Liked Songs"))
-            "album" -> pushDetail(DetailRoute.Album(item.uri, item.name))
-            "artist" -> pushDetail(DetailRoute.Artist(item.uri, item.name))
-            "playlist" -> pushDetail(DetailRoute.Playlist(item.uri, item.name))
+        when {
+            item.kind == "liked_songs" -> openLikedSongs()
+            item.kind == "show" || item.uri.startsWith("spotify:show:") ->
+                pushDetail(DetailRoute.Show(item.uri, item.name))
+            item.kind == "album" || item.uri.startsWith("spotify:album:") ->
+                pushDetail(DetailRoute.Album(item.uri, item.name))
+            item.kind == "artist" || item.uri.startsWith("spotify:artist:") ->
+                pushDetail(DetailRoute.Artist(item.uri, item.name))
+            item.kind == "playlist" || item.uri.startsWith("spotify:playlist:") ->
+                pushDetail(DetailRoute.Playlist(item.uri, item.name))
             else -> showToast("${item.name} is not supported yet")
         }
     }
@@ -372,6 +586,25 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pushDetail(route: DetailRoute) {
+        if (route is DetailRoute.Themes) {
+            _ui.update {
+                it.copy(
+                    detailStack = it.detailStack + route,
+                    detailContent = DetailContent.Themes(route.initialTab),
+                )
+            }
+            return
+        }
+        if (route is DetailRoute.Settings) {
+            loadProfileAndSettings()
+            _ui.update {
+                it.copy(
+                    detailStack = it.detailStack + route,
+                    detailContent = DetailContent.Settings,
+                )
+            }
+            return
+        }
         val cached = detailCache[route]
         _ui.update {
             it.copy(
@@ -389,7 +622,12 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         if (stack.isEmpty()) return false
         val next = stack.dropLast(1)
         val prevRoute = next.lastOrNull()
-        val cached = prevRoute?.let { detailCache[it] }
+        val cached = when (prevRoute) {
+            null -> null
+            is DetailRoute.Themes -> DetailContent.Themes(prevRoute.initialTab)
+            DetailRoute.Settings -> DetailContent.Settings
+            else -> detailCache[prevRoute]
+        }
         _ui.update {
             it.copy(
                 detailStack = next,
@@ -437,6 +675,24 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { DetailContent.Artist(it) },
                     onFailure = { DetailContent.Error(it.message ?: "Failed to load artist") },
                 )
+                is DetailRoute.Show -> RustifyBridge.loadShow(route.uri).fold(
+                    onSuccess = { DetailContent.Show(it) },
+                    onFailure = { DetailContent.Error(it.message ?: "Failed to load podcast") },
+                )
+                is DetailRoute.Genre -> RustifyBridge.loadGenre(route.uri).fold(
+                    onSuccess = { DetailContent.Genre(it) },
+                    onFailure = { DetailContent.Error(it.message ?: "Failed to load category") },
+                )
+                DetailRoute.Recents -> RustifyBridge.loadRecents().fold(
+                    onSuccess = { DetailContent.Recents(it) },
+                    onFailure = { DetailContent.Error(it.message ?: "Failed to load recents") },
+                )
+                DetailRoute.WhatsNew -> RustifyBridge.loadWhatsNew().fold(
+                    onSuccess = { DetailContent.WhatsNew(it) },
+                    onFailure = { DetailContent.Error(it.message ?: "Failed to load new releases") },
+                )
+                is DetailRoute.Themes -> DetailContent.Themes(route.initialTab)
+                DetailRoute.Settings -> DetailContent.Settings
             }
             cacheDetail(route, content)
             if (seq == detailSeq && _ui.value.detailStack.lastOrNull() == route) {
@@ -498,6 +754,16 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun playNext(track: Track) {
+        viewModelScope.launch {
+            RustifyBridge.playNext(track)
+                .onSuccess {
+                    applySnapshot(it)
+                    showToast("Playing \"${track.title}\" next")
+                }
+        }
+    }
+
     fun playUpcoming(index: Int) {
         viewModelScope.launch { RustifyBridge.playUpcoming(index).onSuccess(::applySnapshot) }
     }
@@ -506,8 +772,30 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { RustifyBridge.removeUpcoming(index).onSuccess(::applySnapshot) }
     }
 
+    fun moveUpcoming(from: Int, to: Int) {
+        viewModelScope.launch { RustifyBridge.moveUpcoming(from, to).onSuccess(::applySnapshot) }
+    }
+
+    fun clearQueue() {
+        viewModelScope.launch {
+            RustifyBridge.clearQueue().onSuccess {
+                applySnapshot(it)
+                showToast("Queue cleared")
+            }
+        }
+    }
+
     fun setPlayerExpanded(expanded: Boolean) {
         _ui.update { it.copy(playerExpanded = expanded, lyricsVisible = if (expanded) it.lyricsVisible else false) }
+        if (expanded) {
+            val uri = _playback.value.nowPlaying?.uri
+            if (uri != null && _ui.value.lyricsTrackUri != uri) {
+                loadLyricsForCurrent()
+            }
+            if (uri != null && _ui.value.currentTempo?.uri != uri) {
+                loadTempoForTrack(uri)
+            }
+        }
     }
 
     fun setLyricsVisible(visible: Boolean) {
@@ -525,8 +813,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggleLikeCurrent() {
-        val track = _playback.value.nowPlaying ?: return
+    fun toggleLikeTrack(track: Track) {
         val currentlyLiked = _ui.value.likedTracks[track.uri] == true
         val target = !currentlyLiked
         _ui.update { it.copy(likedTracks = it.likedTracks + (track.uri to target)) }
@@ -537,6 +824,77 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     _ui.update { s -> s.copy(likedTracks = s.likedTracks + (track.uri to currentlyLiked)) }
                     showToast("Could not update Liked Songs")
                 }
+        }
+    }
+
+    fun toggleLikeCurrent() {
+        val track = _playback.value.nowPlaying ?: return
+        toggleLikeTrack(track)
+    }
+
+    fun toggleSaveCollection(uri: String) {
+        val current = _ui.value.savedCollections[uri] == true
+        val target = !current
+        _ui.update { it.copy(savedCollections = it.savedCollections + (uri to target)) }
+        viewModelScope.launch {
+            RustifyBridge.setLibrarySaved(uri, target)
+                .onSuccess {
+                    showToast(if (target) "Added to Your Library" else "Removed from Your Library")
+                    loadLibrary()
+                }
+                .onFailure {
+                    _ui.update { s -> s.copy(savedCollections = s.savedCollections + (uri to current)) }
+                    showToast(it.message ?: "Could not update library")
+                }
+        }
+    }
+
+    fun togglePinLibraryItem(item: LibraryItem) {
+        val target = !item.pinned
+        viewModelScope.launch {
+            RustifyBridge.setPinned(item.uri, target)
+                .onSuccess {
+                    showToast(if (target) "Pinned ${item.name}" else "Unpinned ${item.name}")
+                    loadLibrary()
+                }
+                .onFailure { showToast(it.message ?: "Could not update pin") }
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            RustifyBridge.createPlaylist(clean)
+                .onSuccess { uri ->
+                    showToast("Created \"$clean\"")
+                    openSheet(null)
+                    loadLibrary()
+                    if (uri.isNotBlank()) pushDetail(DetailRoute.Playlist(uri, clean))
+                }
+                .onFailure { showToast(it.message ?: "Could not create playlist") }
+        }
+    }
+
+    fun addTrackToPlaylist(playlistUri: String, playlistName: String, track: Track) {
+        viewModelScope.launch {
+            RustifyBridge.addToPlaylist(playlistUri, track.uri)
+                .onSuccess {
+                    detailCache.remove(DetailRoute.Playlist(playlistUri, playlistName))
+                    showToast("Added to \"$playlistName\"")
+                    openSheet(null)
+                }
+                .onFailure { showToast(it.message ?: "Could not add to playlist") }
+        }
+    }
+
+    fun openRadio(seedUri: String, label: String) {
+        viewModelScope.launch {
+            RustifyBridge.loadRadio(seedUri)
+                .onSuccess { uri ->
+                    pushDetail(DetailRoute.Playlist(uri, "$label Radio"))
+                }
+                .onFailure { showToast(it.message ?: "Radio unavailable") }
         }
     }
 
@@ -569,6 +927,17 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setDownloadQuality(quality: String) {
+        viewModelScope.launch {
+            RustifyBridge.setDownloadQuality(quality)
+                .onSuccess { q ->
+                    _ui.update { it.copy(playbackExtras = it.playbackExtras.copy(downloadQuality = q)) }
+                    showToast("Download quality set to ${q.replace('_', ' ')}")
+                }
+                .onFailure { showToast(it.message ?: "Could not change download quality") }
+        }
+    }
+
     fun setNormalize(enabled: Boolean, level: String) {
         val prev = _ui.value.audioSettings
         _ui.update { it.copy(audioSettings = it.audioSettings.copy(normalize = enabled, volumeLevel = level)) }
@@ -580,6 +949,203 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                     showToast(err.message ?: "Could not update volume normalization")
                 }
         }
+    }
+
+    fun setPlaybackToggles(
+        smartShuffle: Boolean = _ui.value.playbackExtras.smartShuffle,
+        autoAdvance: Boolean = _ui.value.playbackExtras.autoAdvance,
+        autoplay: Boolean = _ui.value.playbackExtras.autoplay,
+    ) {
+        _ui.update {
+            it.copy(
+                playbackExtras = it.playbackExtras.copy(
+                    smartShuffle = smartShuffle,
+                    autoAdvance = autoAdvance,
+                    autoplay = autoplay,
+                )
+            )
+        }
+        viewModelScope.launch {
+            RustifyBridge.setPlaybackToggles(smartShuffle, autoAdvance, autoplay)
+                .onSuccess { updated ->
+                    _ui.update { it.copy(playbackExtras = updated) }
+                    syncPlayerSnapshot()
+                }
+                .onFailure { showToast(it.message ?: "Could not update playback setting") }
+        }
+    }
+
+    fun setTranspose(all: Int, trackUri: String? = null, songSemitones: Int? = null) {
+        viewModelScope.launch {
+            RustifyBridge.setTranspose(all.coerceIn(-12, 12), trackUri, songSemitones?.coerceIn(-12, 12))
+                .onSuccess { updated -> _ui.update { it.copy(playbackExtras = updated) } }
+                .onFailure { showToast(it.message ?: "Could not update transpose") }
+        }
+    }
+
+    fun setTempo(
+        unit: String? = null,
+        all: Float? = null,
+        allBpm: Float? = null,
+        clearAllBpm: Boolean = false,
+        vinyl: Boolean? = null,
+        trackUri: String? = null,
+        songPace: Float? = null,
+    ) {
+        viewModelScope.launch {
+            RustifyBridge.setTempo(unit, all, allBpm, clearAllBpm, vinyl, trackUri, songPace)
+                .onSuccess { updated ->
+                    _ui.update { it.copy(playbackExtras = updated) }
+                    syncPlayerSnapshot()
+                }
+                .onFailure { showToast(it.message ?: "Could not update tempo") }
+        }
+    }
+
+    fun setPodcastPace(pace: Float) {
+        viewModelScope.launch {
+            RustifyBridge.setPodcastPace(pace)
+                .onSuccess {
+                    applySnapshot(it)
+                    loadPlaybackExtras()
+                }
+                .onFailure { showToast(it.message ?: "Could not set playback speed") }
+        }
+    }
+
+    fun setAbRepeat(action: String) {
+        viewModelScope.launch {
+            RustifyBridge.setAbRepeat(action)
+                .onSuccess(::applySnapshot)
+                .onFailure { showToast(it.message ?: "A-B repeat failed") }
+        }
+    }
+
+    fun setMix(
+        contextUri: String = _playback.value.contextUri,
+        enabled: Boolean = _ui.value.playbackExtras.mixEnabled,
+        preset: String = _ui.value.playbackExtras.mixPreset,
+        bars: Int = _ui.value.playbackExtras.mixBars,
+        fx: String = _ui.value.playbackExtras.mixFx,
+        loopStyle: String = _ui.value.playbackExtras.mixLoop,
+    ) {
+        val targetUri = contextUri.ifBlank {
+            when (val r = _ui.value.detailStack.lastOrNull()) {
+                is DetailRoute.Playlist -> r.uri
+                is DetailRoute.Album -> r.uri
+                else -> "spotify:collection:tracks"
+            }
+        }
+        viewModelScope.launch {
+            RustifyBridge.setMix(targetUri, enabled, preset, bars, fx, loopStyle)
+                .onSuccess { updated ->
+                    _ui.update { it.copy(playbackExtras = updated) }
+                    showToast(if (enabled) "Mix enabled ($preset · ${bars} bars)" else "Mix turned off")
+                }
+                .onFailure { showToast(it.message ?: "Could not update Mix") }
+        }
+    }
+
+    fun downloadContext(uri: String, title: String, kind: String) {
+        viewModelScope.launch {
+            RustifyBridge.downloadContext(uri, title, kind)
+                .onSuccess { progress ->
+                    _downloadProgress.value = progress
+                    showToast("Downloading \"$title\"…")
+                    pollDownloads()
+                }
+                .onFailure { showToast(it.message ?: "Download failed") }
+        }
+    }
+
+    private fun pollDownloads() {
+        downloadPollJob?.cancel()
+        downloadPollJob = viewModelScope.launch {
+            while (true) {
+                delay(650)
+                val status = RustifyBridge.loadDownloadStatus().getOrNull() ?: break
+                _downloadProgress.value = status
+                if (!status.active) {
+                    loadStorageInfo()
+                    if (status.error != null) {
+                        showToast("Download error: ${status.error}")
+                    } else if (status.total > 0) {
+                        showToast("Downloaded \"${status.title}\" (${status.done}/${status.total})")
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    fun removeDownload(uri: String, title: String) {
+        viewModelScope.launch {
+            RustifyBridge.removeDownload(uri)
+                .onSuccess {
+                    showToast("Removed offline download for \"$title\"")
+                    loadStorageInfo()
+                }
+                .onFailure { showToast(it.message ?: "Could not remove download") }
+        }
+    }
+
+    fun setCacheLimit(mb: Long) {
+        viewModelScope.launch {
+            RustifyBridge.setCacheLimit(mb)
+                .onSuccess { applied ->
+                    _ui.update { it.copy(storageInfo = it.storageInfo.copy(cacheLimitMb = applied)) }
+                    showToast("Cache limit set to ${if (applied >= 1024) "${applied / 1024} GB" else "$applied MB"}")
+                }
+                .onFailure { showToast(it.message ?: "Could not set cache limit") }
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            RustifyBridge.clearCache()
+                .onSuccess { bytes ->
+                    _ui.update { it.copy(storageInfo = it.storageInfo.copy(cacheBytes = bytes)) }
+                    showToast("Cache cleared")
+                }
+                .onFailure { showToast(it.message ?: "Could not clear cache") }
+        }
+    }
+
+    fun setProxy(config: ProxyConfig) {
+        viewModelScope.launch {
+            RustifyBridge.setProxy(config)
+                .onSuccess { saved ->
+                    _ui.update { it.copy(proxyConfig = saved) }
+                    showToast("Proxy set to ${saved.mode.uppercase()}")
+                }
+                .onFailure { showToast(it.message ?: "Could not update proxy") }
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepJob = null
+        if (minutes == null || minutes <= 0) {
+            _ui.update { it.copy(sleepTimerEndMs = null, sleepAtTrackEnd = false) }
+            showToast("Sleep timer turned off")
+            return
+        }
+        val endMs = System.currentTimeMillis() + minutes * 60_000L
+        _ui.update { it.copy(sleepTimerEndMs = endMs, sleepAtTrackEnd = false) }
+        showToast("Sleep timer set for $minutes min")
+        sleepJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            _ui.update { it.copy(sleepTimerEndMs = null) }
+            RustifyBridge.setPaused(true).onSuccess(::applySnapshot)
+            showToast("Sleep timer paused playback")
+        }
+    }
+
+    fun setSleepAtTrackEnd(enabled: Boolean) {
+        sleepJob?.cancel()
+        sleepJob = null
+        _ui.update { it.copy(sleepTimerEndMs = null, sleepAtTrackEnd = enabled) }
+        showToast(if (enabled) "Will pause at end of track" else "Sleep timer turned off")
     }
 
     fun updateEqualizer(

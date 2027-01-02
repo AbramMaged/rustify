@@ -172,4 +172,125 @@ class ModelsTest {
         assertTrue(state.devices[0].isSelf)
         assertEquals("computer", state.devices[1].kind)
     }
+
+    @Test
+    fun colorThemeAndPlaybackExtrasParseRustJsonContract() {
+        val themeJson = JSONObject(
+            """
+            {
+              "id": "rose_pine",
+              "name": "Rosé Pine",
+              "author": "Davidonchik",
+              "description": "Soft rose dark palette",
+              "bg_top": 4280229172,
+              "bg_bottom": 4279834919,
+              "bg_glow": 652979642,
+              "accent": 4293640122,
+              "text": 4292926708,
+              "muted": 4287662762,
+              "faint": 4285426310,
+              "ink": 4279834919,
+              "surface_bg": 4280690234,
+              "surface_border": 452984831,
+              "play_bg": 4293640122,
+              "play_color": 4279834919,
+              "button_bg": 4281413194,
+              "button_active_bg": 4293640122,
+              "button_active_color": 4279834919,
+              "glass_tint": 0.35,
+              "wallpaper_opacity": 0.1
+            }
+            """.trimIndent()
+        )
+        val theme = ColorThemeData.fromJson(themeJson)
+        assertEquals("rose_pine", theme.id)
+        assertEquals("Rosé Pine", theme.name)
+        assertEquals(0.35f, theme.glassTint, 0.001f)
+
+        val extrasJson = JSONObject(
+            """
+            {
+              "smart_shuffle": true,
+              "auto_advance": true,
+              "autoplay": false,
+              "transpose_all": -2,
+              "transpose_song": 3,
+              "pace_unit": "bpm",
+              "pace_all": 1.1,
+              "pace_all_bpm": 124.0,
+              "pace_song": 0.95,
+              "vinyl": true,
+              "podcast_pace": 1.5,
+              "mix_enabled": true,
+              "mix_preset": "Wave",
+              "mix_bars": 8,
+              "mix_fx": "reverb_center",
+              "mix_loop": "beat2",
+              "download_quality": "very_high"
+            }
+            """.trimIndent()
+        )
+        val extras = PlaybackExtras.fromJson(extrasJson)
+        assertTrue(extras.smartShuffle)
+        assertFalse(extras.autoplay)
+        assertEquals(-2, extras.transposeAll)
+        assertEquals(3, extras.transposeSong)
+        assertEquals(124f, extras.paceAllBpm!!, 0.01f)
+        assertTrue(extras.mixEnabled)
+        assertEquals("Wave", extras.mixPreset)
+        assertEquals(8, extras.mixBars)
+        assertEquals("very_high", extras.downloadQuality)
+    }
+
+    @Test
+    fun lyricsSyllablesFuriganaShowAndStorageParseCleanly() {
+        val lyricsJson = JSONObject(
+            """
+            {
+              "sync_type": "SYLLABLE_SYNCED",
+              "provider": "Musixmatch",
+              "is_rtl": false,
+              "has_syllables": true,
+              "has_furigana": true,
+              "has_roman": true,
+              "lines": [
+                {
+                  "start_ms": 1000,
+                  "end_ms": 3000,
+                  "words": "夢を見る",
+                  "syllables": [{"start": 0, "start_ms": 1000, "end_ms": 1500}],
+                  "ruby": [{"start": 0, "end": 1, "text": "ゆめ"}],
+                  "roman": "yume wo miru"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val lyrics = LyricsData.fromJson(lyricsJson)
+        assertTrue(lyrics.hasSyllables)
+        assertTrue(lyrics.hasFurigana)
+        assertTrue(lyrics.hasRoman)
+        assertEquals("ゆめ", lyrics.lines[0].ruby[0].text)
+        assertEquals("yume wo miru", lyrics.lines[0].roman)
+
+        val storage = StorageInfo.fromJson(
+            JSONObject("""{"cache_bytes": 52428800, "cache_limit_mb": 1024, "downloaded_count": 2, "downloaded_uris": ["spotify:album:1"]}""")
+        )
+        assertEquals(52428800L, storage.cacheBytes)
+        assertEquals(1024L, storage.cacheLimitMb)
+        assertEquals(1, storage.downloadedUris.size)
+
+        val proxy = ProxyConfig.fromJson(
+            JSONObject("""{"mode": "socks5", "host": "127.0.0.1", "port": 1080, "username": "u", "password": "p"}""")
+        )
+        assertEquals("socks5", proxy.mode)
+        assertEquals(1080, proxy.port)
+
+        val (keyName, camelot) = io.github.abrammaged.rustify.ui.KeyTheory.format("Am", 0)
+        assertEquals("A minor", keyName)
+        assertEquals("8A", camelot)
+        val (upKey, upCamelot) = io.github.abrammaged.rustify.ui.KeyTheory.format("Am", 3)
+        assertEquals("C minor", upKey)
+        assertEquals("5A", upCamelot)
+    }
 }

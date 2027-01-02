@@ -245,4 +245,186 @@ object RustifyBridge {
 
     suspend fun transferPlayback(deviceId: String): Result<ConnectState> =
         invoke("transfer_playback") { put("device_id", deviceId) }.map(ConnectState::fromJson)
+
+    suspend fun loadThemes(): Result<List<ColorThemeData>> =
+        invoke("themes").map { data ->
+            val arr = data.optJSONArray("themes") ?: JSONArray()
+            (0 until arr.length()).map { ColorThemeData.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadBrowse(): Result<List<BrowseCard>> =
+        invoke("browse").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { BrowseCard.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadGenre(uri: String): Result<GenrePage> =
+        invoke("genre") { put("uri", uri) }.map(GenrePage::fromJson)
+
+    suspend fun loadRecents(): Result<List<RecentItem>> =
+        invoke("recents").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { RecentItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadWhatsNew(): Result<List<WhatsNewItem>> =
+        invoke("whats_new").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { WhatsNewItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadShow(uri: String): Result<ShowPage> =
+        invoke("show") { put("uri", uri) }.map(ShowPage::fromJson)
+
+    suspend fun loadCanvas(trackUri: String): Result<String?> =
+        invoke("canvas") { put("track_uri", trackUri) }.map { o ->
+            if (o.isNull("url")) null else o.optString("url").takeIf { it.isNotEmpty() }
+        }
+
+    suspend fun loadTrackTempo(trackUri: String): Result<TrackTempo> =
+        invoke("track_tempo") { put("track_uri", trackUri) }.map(TrackTempo::fromJson)
+
+    suspend fun playNext(track: Track): Result<PlayerSnapshot> =
+        invoke("play_next") { put("track", track.toJson()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun moveUpcoming(from: Int, to: Int): Result<PlayerSnapshot> =
+        invoke("move_upcoming") {
+            put("from", from)
+            put("to", to)
+        }.map(PlayerSnapshot::fromJson)
+
+    suspend fun clearQueue(): Result<PlayerSnapshot> =
+        invoke("clear_queue").map(PlayerSnapshot::fromJson)
+
+    suspend fun loadEqSpectrum(): Result<List<Float>> =
+        invoke("eq_spectrum").map { o ->
+            val arr = o.optJSONArray("bars") ?: JSONArray()
+            (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
+        }
+
+    suspend fun loadPlaybackExtras(): Result<PlaybackExtras> =
+        invoke("playback_extras").map(PlaybackExtras::fromJson)
+
+    suspend fun setPlaybackToggles(smartShuffle: Boolean, autoAdvance: Boolean, autoplay: Boolean): Result<PlaybackExtras> =
+        invoke("set_playback_toggles") {
+            put("smart_shuffle", smartShuffle)
+            put("auto_advance", autoAdvance)
+            put("autoplay", autoplay)
+        }.map(PlaybackExtras::fromJson)
+
+    suspend fun setTranspose(all: Int, trackUri: String? = null, songSemitones: Int? = null): Result<PlaybackExtras> =
+        invoke("set_transpose") {
+            put("all", all)
+            if (trackUri != null) put("track_uri", trackUri)
+            if (songSemitones != null) put("song_semitones", songSemitones)
+        }.map(PlaybackExtras::fromJson)
+
+    suspend fun setTempo(
+        unit: String? = null,
+        all: Float? = null,
+        allBpm: Float? = null,
+        clearAllBpm: Boolean = false,
+        vinyl: Boolean? = null,
+        trackUri: String? = null,
+        songPace: Float? = null,
+    ): Result<PlaybackExtras> =
+        invoke("set_tempo") {
+            if (unit != null) put("unit", unit)
+            if (all != null) put("all", all.toDouble())
+            if (allBpm != null) put("all_bpm", allBpm.toDouble())
+            if (clearAllBpm) put("clear_all_bpm", true)
+            if (vinyl != null) put("vinyl", vinyl)
+            if (trackUri != null) put("track_uri", trackUri)
+            if (songPace != null) put("song_pace", songPace.toDouble())
+        }.map(PlaybackExtras::fromJson)
+
+    suspend fun setPodcastPace(pace: Float): Result<PlayerSnapshot> =
+        invoke("set_podcast_pace") { put("pace", pace.toDouble()) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun setAbRepeat(action: String): Result<PlayerSnapshot> =
+        invoke("set_ab_repeat") { put("action", action) }.map(PlayerSnapshot::fromJson)
+
+    suspend fun setMix(
+        contextUri: String,
+        enabled: Boolean,
+        preset: String,
+        bars: Int,
+        fx: String,
+        loopStyle: String,
+    ): Result<PlaybackExtras> =
+        invoke("set_mix") {
+            put("context_uri", contextUri)
+            put("enabled", enabled)
+            put("preset", preset)
+            put("bars", bars)
+            put("fx", fx)
+            put("loop_style", loopStyle)
+        }.map(PlaybackExtras::fromJson)
+
+    suspend fun setDownloadQuality(quality: String): Result<String> =
+        invoke("set_download_quality") { put("quality", quality) }.map { it.optString("download_quality", quality) }
+
+    suspend fun loadStorageInfo(): Result<StorageInfo> =
+        invoke("storage_info").map(StorageInfo::fromJson)
+
+    suspend fun setCacheLimit(mb: Long): Result<Long> =
+        invoke("set_cache_limit") { put("mb", mb) }.map { it.optLong("cache_limit_mb", mb) }
+
+    suspend fun clearCache(): Result<Long> =
+        invoke("clear_cache").map { it.optLong("cache_bytes", 0L) }
+
+    suspend fun downloadContext(uri: String, title: String, kind: String): Result<DownloadProgress> =
+        invoke("download_context") {
+            put("uri", uri)
+            put("title", title)
+            put("kind", kind)
+        }.map(DownloadProgress::fromJson)
+
+    suspend fun loadDownloadStatus(): Result<DownloadProgress> =
+        invoke("download_status").map(DownloadProgress::fromJson)
+
+    suspend fun removeDownload(uri: String): Result<Unit> =
+        invoke("remove_download") { put("uri", uri) }.map { }
+
+    suspend fun loadDownloadedLibrary(): Result<List<LibraryItem>> =
+        invoke("downloaded_library").map { data ->
+            val arr = data.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { LibraryItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun loadProxySettings(): Result<ProxyConfig> =
+        invoke("proxy_settings").map(ProxyConfig::fromJson)
+
+    suspend fun setProxy(config: ProxyConfig): Result<ProxyConfig> =
+        invoke("set_proxy") {
+            put("mode", config.mode)
+            put("host", config.host)
+            put("port", config.port)
+            put("username", config.username)
+            put("password", config.password)
+        }.map(ProxyConfig::fromJson)
+
+    suspend fun createPlaylist(name: String): Result<String> =
+        invoke("create_playlist") { put("name", name) }.map { it.optString("uri") }
+
+    suspend fun addToPlaylist(playlistUri: String, trackUri: String): Result<Unit> =
+        invoke("add_to_playlist") {
+            put("playlist_uri", playlistUri)
+            put("track_uri", trackUri)
+        }.map { }
+
+    suspend fun setLibrarySaved(uri: String, saved: Boolean): Result<Boolean> =
+        invoke("set_library_saved") {
+            put("uri", uri)
+            put("saved", saved)
+        }.map { it.optBoolean("saved", saved) }
+
+    suspend fun setPinned(uri: String, pinned: Boolean): Result<Boolean> =
+        invoke("set_pinned") {
+            put("uri", uri)
+            put("pinned", pinned)
+        }.map { it.optBoolean("pinned", pinned) }
+
+    suspend fun loadRadio(seedUri: String): Result<String> =
+        invoke("radio") { put("seed_uri", seedUri) }.map { it.optString("uri") }
 }

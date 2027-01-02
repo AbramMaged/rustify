@@ -7,6 +7,7 @@
 pub mod connect;
 pub mod dto;
 pub mod engine;
+pub mod themes;
 #[cfg(target_os = "android")]
 mod android;
 
@@ -131,6 +132,7 @@ mod tests {
             eq_preset: "Deep".into(),
             connect_enabled: true,
             private_session: false,
+            ..Default::default()
         };
         crate::engine::save_mobile_audio_prefs(&path, &prefs);
         let loaded = crate::engine::load_mobile_audio_prefs(&path);
@@ -176,5 +178,17 @@ mod tests {
         for v in VolumeLevel::ALL {
             assert_eq!(volume_level_from_str(volume_level_to_str(v)), Some(v));
         }
+    }
+
+    #[test]
+    fn themes_command_and_mix_transition_presets_work_offline() {
+        let engine = MobileEngine::new();
+        let raw = engine.dispatch_json(r#"{"op":"themes"}"#);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["themes"].as_array().unwrap().len(), 13);
+
+        let tr = crate::engine::build_mix_transition("Rise", 8, "reverb_out_centre", "two_beat");
+        assert_eq!(tr.bars, 8);
     }
 }

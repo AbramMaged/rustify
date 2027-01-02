@@ -315,13 +315,29 @@ data class ArtistPage(
 }
 
 @Immutable
-data class LyricLine(val startMs: Long, val endMs: Long?, val words: String)
+data class LyricSyllable(val start: Int, val startMs: Long, val endMs: Long?)
+
+@Immutable
+data class LyricRuby(val start: Int, val end: Int, val text: String)
+
+@Immutable
+data class LyricLine(
+    val startMs: Long,
+    val endMs: Long?,
+    val words: String,
+    val syllables: List<LyricSyllable> = emptyList(),
+    val ruby: List<LyricRuby> = emptyList(),
+    val roman: String = "",
+)
 
 @Immutable
 data class LyricsData(
     val syncType: String,
     val provider: String?,
     val isRtl: Boolean,
+    val hasSyllables: Boolean = false,
+    val hasFurigana: Boolean = false,
+    val hasRoman: Boolean = false,
     val lines: List<LyricLine>,
 ) {
     companion object {
@@ -329,16 +345,32 @@ data class LyricsData(
             val arr = o.optJSONArray("lines") ?: JSONArray()
             val lines = (0 until arr.length()).map {
                 val l = arr.getJSONObject(it)
+                val sylArr = l.optJSONArray("syllables") ?: JSONArray()
+                val syllables = (0 until sylArr.length()).map { sIdx ->
+                    val s = sylArr.getJSONObject(sIdx)
+                    LyricSyllable(s.optInt("start"), s.optLong("start_ms"), s.optLongOrNull("end_ms"))
+                }
+                val rubyArr = l.optJSONArray("ruby") ?: JSONArray()
+                val ruby = (0 until rubyArr.length()).map { rIdx ->
+                    val r = rubyArr.getJSONObject(rIdx)
+                    LyricRuby(r.optInt("start"), r.optInt("end"), r.optString("text"))
+                }
                 LyricLine(
                     startMs = l.optLong("start_ms"),
                     endMs = l.optLongOrNull("end_ms"),
                     words = l.optString("words"),
+                    syllables = syllables,
+                    ruby = ruby,
+                    roman = l.optString("roman", ""),
                 )
             }
             return LyricsData(
                 syncType = o.optString("sync_type"),
                 provider = o.optStringOrNull("provider"),
                 isRtl = o.optBoolean("is_rtl", false),
+                hasSyllables = o.optBoolean("has_syllables", false),
+                hasFurigana = o.optBoolean("has_furigana", false),
+                hasRoman = o.optBoolean("has_roman", false),
                 lines = lines,
             )
         }
@@ -362,7 +394,13 @@ data class PlayerSnapshot(
     val durationMs: Long,
     val volume: Float,
     val shuffle: Boolean,
+    val smartShuffle: Boolean = false,
+    val autoAdvance: Boolean = true,
+    val autoplay: Boolean = true,
     val repeat: String,
+    val pace: Float = 1f,
+    val abAMs: Long? = null,
+    val abBMs: Long? = null,
     val formatLabel: String,
     val sampleRate: Int,
     val error: String?,
@@ -383,7 +421,13 @@ data class PlayerSnapshot(
             durationMs = 0,
             volume = 1f,
             shuffle = false,
+            smartShuffle = false,
+            autoAdvance = true,
+            autoplay = true,
             repeat = "off",
+            pace = 1f,
+            abAMs = null,
+            abBMs = null,
             formatLabel = "",
             sampleRate = 0,
             error = null,
@@ -413,7 +457,13 @@ data class PlayerSnapshot(
                 durationMs = o.optLong("duration_ms"),
                 volume = o.optDouble("volume", 1.0).toFloat(),
                 shuffle = o.optBoolean("shuffle"),
+                smartShuffle = o.optBoolean("smart_shuffle", false),
+                autoAdvance = o.optBoolean("auto_advance", true),
+                autoplay = o.optBoolean("autoplay", true),
                 repeat = o.optString("repeat", "off"),
+                pace = o.optDouble("pace", 1.0).toFloat(),
+                abAMs = o.optLongOrNull("ab_a_ms"),
+                abBMs = o.optLongOrNull("ab_b_ms"),
                 formatLabel = o.optString("format_label"),
                 sampleRate = o.optInt("sample_rate"),
                 error = o.optStringOrNull("error"),
@@ -565,5 +615,345 @@ data class AudioSettings(
                 eqPreset = o.optString("eq_preset", "Flat"),
             )
         }
+    }
+}
+
+@Immutable
+data class ColorThemeData(
+    val id: String,
+    val name: String,
+    val author: String,
+    val description: String,
+    val bgTop: Long,
+    val bgBottom: Long,
+    val bgGlow: Long,
+    val accent: Long,
+    val text: Long,
+    val muted: Long,
+    val faint: Long,
+    val ink: Long,
+    val surfaceBg: Long,
+    val surfaceBorder: Long,
+    val playBg: Long,
+    val playColor: Long,
+    val buttonBg: Long,
+    val buttonActiveBg: Long,
+    val buttonActiveColor: Long,
+    val glassTint: Float,
+    val wallpaperOpacity: Float,
+) {
+    companion object {
+        fun default() = ColorThemeData(
+            id = "default",
+            name = "Default",
+            author = "Spotify",
+            description = "Classic dark Spotify palette.",
+            bgTop = 0xFF121212L,
+            bgBottom = 0xFF000000L,
+            bgGlow = 0x261ED760L,
+            accent = 0xFF1ED760L,
+            text = 0xFFFFFFFFL,
+            muted = 0xFFB3B3B3L,
+            faint = 0xFF7C7C7CL,
+            ink = 0xFF000000L,
+            surfaceBg = 0xFF1F1F1FL,
+            surfaceBorder = 0x1AFFFFFFL,
+            playBg = 0xFF1ED760L,
+            playColor = 0xFF000000L,
+            buttonBg = 0xFF2A2A2AL,
+            buttonActiveBg = 0xFFFFFFFFL,
+            buttonActiveColor = 0xFF000000L,
+            glassTint = 0.22f,
+            wallpaperOpacity = 0f,
+        )
+
+        fun fromJson(o: JSONObject) = ColorThemeData(
+            id = o.optString("id", "default"),
+            name = o.optString("name", "Default"),
+            author = o.optString("author", ""),
+            description = o.optString("description", ""),
+            bgTop = o.optLong("bg_top", 0xFF121212L) and 0xFFFFFFFFL,
+            bgBottom = o.optLong("bg_bottom", 0xFF000000L) and 0xFFFFFFFFL,
+            bgGlow = o.optLong("bg_glow", 0x261ED760L) and 0xFFFFFFFFL,
+            accent = o.optLong("accent", 0xFF1ED760L) and 0xFFFFFFFFL,
+            text = o.optLong("text", 0xFFFFFFFFL) and 0xFFFFFFFFL,
+            muted = o.optLong("muted", 0xFFB3B3B3L) and 0xFFFFFFFFL,
+            faint = o.optLong("faint", 0xFF7C7C7CL) and 0xFFFFFFFFL,
+            ink = o.optLong("ink", 0xFF000000L) and 0xFFFFFFFFL,
+            surfaceBg = o.optLong("surface_bg", 0xFF1F1F1FL) and 0xFFFFFFFFL,
+            surfaceBorder = o.optLong("surface_border", 0x1AFFFFFFL) and 0xFFFFFFFFL,
+            playBg = o.optLong("play_bg", 0xFF1ED760L) and 0xFFFFFFFFL,
+            playColor = o.optLong("play_color", 0xFF000000L) and 0xFFFFFFFFL,
+            buttonBg = o.optLong("button_bg", 0xFF2A2A2AL) and 0xFFFFFFFFL,
+            buttonActiveBg = o.optLong("button_active_bg", 0xFFFFFFFFL) and 0xFFFFFFFFL,
+            buttonActiveColor = o.optLong("button_active_color", 0xFF000000L) and 0xFFFFFFFFL,
+            glassTint = o.optDouble("glass_tint", 0.22).toFloat(),
+            wallpaperOpacity = o.optDouble("wallpaper_opacity", 0.0).toFloat(),
+        )
+    }
+}
+
+@Immutable
+data class BrowseCard(
+    val uri: String,
+    val title: String,
+    val color: Int,
+    val artUrl: String?,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = BrowseCard(
+            uri = o.optString("uri"),
+            title = o.optString("title"),
+            color = o.optInt("color", 0x282828),
+            artUrl = o.optStringOrNull("art_url"),
+        )
+    }
+}
+
+@Immutable
+data class GenrePage(
+    val title: String,
+    val subtitle: String,
+    val color: Int?,
+    val tiles: List<BrowseCard>,
+    val sections: List<HomeSection>,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): GenrePage {
+            val tArr = o.optJSONArray("tiles") ?: JSONArray()
+            val tiles = (0 until tArr.length()).map { BrowseCard.fromJson(tArr.getJSONObject(it)) }
+            val sArr = o.optJSONArray("sections") ?: JSONArray()
+            val sections = (0 until sArr.length()).map {
+                val s = sArr.getJSONObject(it)
+                HomeSection(
+                    title = s.optString("title"),
+                    subtitle = s.optString("subtitle"),
+                    uri = s.optString("uri"),
+                    recent = s.optBoolean("recent"),
+                    cards = Card.listFromJson(s.optJSONArray("cards")),
+                )
+            }
+            return GenrePage(
+                title = o.optString("title"),
+                subtitle = o.optString("subtitle"),
+                color = o.optIntOrNull("color"),
+                tiles = tiles,
+                sections = sections,
+            )
+        }
+    }
+}
+
+@Immutable
+data class RecentItem(
+    val uri: String,
+    val kind: String,
+    val title: String,
+    val subtitle: String,
+    val artUrl: String?,
+    val color: Int?,
+    val addedAt: String,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = RecentItem(
+            uri = o.optString("uri"),
+            kind = o.optString("kind"),
+            title = o.optString("title"),
+            subtitle = o.optString("subtitle"),
+            artUrl = o.optStringOrNull("art_url"),
+            color = o.optIntOrNull("color"),
+            addedAt = o.optString("added_at"),
+        )
+    }
+}
+
+@Immutable
+data class WhatsNewItem(val card: Card, val date: String) {
+    companion object {
+        fun fromJson(o: JSONObject) = WhatsNewItem(
+            card = Card.fromJson(o.getJSONObject("card")),
+            date = o.optString("date"),
+        )
+    }
+}
+
+@Immutable
+data class Episode(
+    val uri: String,
+    val name: String,
+    val showUri: String,
+    val showName: String,
+    val description: String,
+    val durationMs: Long,
+    val releaseDate: String,
+    val artUrl: String?,
+    val playedMs: Long,
+    val finished: Boolean,
+    val track: Track,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = Episode(
+            uri = o.optString("uri"),
+            name = o.optString("name"),
+            showUri = o.optString("show_uri"),
+            showName = o.optString("show_name"),
+            description = o.optString("description"),
+            durationMs = o.optLong("duration_ms"),
+            releaseDate = o.optString("release_date"),
+            artUrl = o.optStringOrNull("art_url"),
+            playedMs = o.optLong("played_ms"),
+            finished = o.optBoolean("finished"),
+            track = Track.fromJson(o.getJSONObject("track")),
+        )
+    }
+}
+
+@Immutable
+data class ShowPage(
+    val uri: String,
+    val name: String,
+    val publisher: String,
+    val description: String,
+    val artUrl: String?,
+    val color: Int?,
+    val totalEpisodes: Long,
+    val episodes: List<Episode>,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ShowPage {
+            val arr = o.optJSONArray("episodes") ?: JSONArray()
+            val eps = (0 until arr.length()).map { Episode.fromJson(arr.getJSONObject(it)) }
+            return ShowPage(
+                uri = o.optString("uri"),
+                name = o.optString("name"),
+                publisher = o.optString("publisher"),
+                description = o.optString("description"),
+                artUrl = o.optStringOrNull("art_url"),
+                color = o.optIntOrNull("color"),
+                totalEpisodes = o.optLong("total_episodes"),
+                episodes = eps,
+            )
+        }
+    }
+}
+
+@Immutable
+data class TrackTempo(
+    val uri: String = "",
+    val bpm: Float = 0f,
+    val key: String = "",
+    val color: Int? = null,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = TrackTempo(
+            uri = o.optString("uri"),
+            bpm = o.optDouble("bpm", 0.0).toFloat(),
+            key = o.optString("key"),
+            color = o.optIntOrNull("color"),
+        )
+    }
+}
+
+@Immutable
+data class PlaybackExtras(
+    val smartShuffle: Boolean = false,
+    val autoAdvance: Boolean = true,
+    val autoplay: Boolean = true,
+    val transposeAll: Int = 0,
+    val transposeSong: Int = 0,
+    val paceUnit: String = "bpm",
+    val paceAll: Float = 1f,
+    val paceAllBpm: Float? = null,
+    val paceSong: Float = 1f,
+    val vinyl: Boolean = true,
+    val podcastPace: Float = 1f,
+    val mixEnabled: Boolean = false,
+    val mixPreset: String = "Blend",
+    val mixBars: Int = 4,
+    val mixFx: String = "none",
+    val mixLoop: String = "none",
+    val downloadQuality: String = "auto",
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = PlaybackExtras(
+            smartShuffle = o.optBoolean("smart_shuffle", false),
+            autoAdvance = o.optBoolean("auto_advance", true),
+            autoplay = o.optBoolean("autoplay", true),
+            transposeAll = o.optInt("transpose_all", 0),
+            transposeSong = o.optInt("transpose_song", 0),
+            paceUnit = o.optString("pace_unit", "bpm"),
+            paceAll = o.optDouble("pace_all", 1.0).toFloat(),
+            paceAllBpm = if (o.isNull("pace_all_bpm") || !o.has("pace_all_bpm")) null else o.optDouble("pace_all_bpm").toFloat(),
+            paceSong = o.optDouble("pace_song", 1.0).toFloat(),
+            vinyl = o.optBoolean("vinyl", true),
+            podcastPace = o.optDouble("podcast_pace", 1.0).toFloat(),
+            mixEnabled = o.optBoolean("mix_enabled", false),
+            mixPreset = o.optString("mix_preset", "Blend"),
+            mixBars = o.optInt("mix_bars", 4),
+            mixFx = o.optString("mix_fx", "none"),
+            mixLoop = o.optString("mix_loop", "none"),
+            downloadQuality = o.optString("download_quality", "auto"),
+        )
+    }
+}
+
+@Immutable
+data class StorageInfo(
+    val cacheBytes: Long = 0L,
+    val cacheLimitMb: Long = 512L,
+    val downloadedCount: Int = 0,
+    val downloadedUris: List<String> = emptyList(),
+) {
+    companion object {
+        fun fromJson(o: JSONObject): StorageInfo {
+            val arr = o.optJSONArray("downloaded_uris") ?: JSONArray()
+            val uris = (0 until arr.length()).map { arr.optString(it) }
+            return StorageInfo(
+                cacheBytes = o.optLong("cache_bytes", 0L),
+                cacheLimitMb = o.optLong("cache_limit_mb", 512L),
+                downloadedCount = o.optInt("downloaded_count", 0),
+                downloadedUris = uris,
+            )
+        }
+    }
+}
+
+@Immutable
+data class DownloadProgress(
+    val active: Boolean = false,
+    val uri: String = "",
+    val title: String = "",
+    val done: Int = 0,
+    val total: Int = 0,
+    val error: String? = null,
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = DownloadProgress(
+            active = o.optBoolean("active", false),
+            uri = o.optString("uri"),
+            title = o.optString("title"),
+            done = o.optInt("done", 0),
+            total = o.optInt("total", 0),
+            error = o.optStringOrNull("error"),
+        )
+    }
+}
+
+@Immutable
+data class ProxyConfig(
+    val mode: String = "auto",
+    val host: String = "",
+    val port: Int = 0,
+    val username: String = "",
+    val password: String = "",
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ProxyConfig(
+            mode = o.optString("mode", "auto"),
+            host = o.optString("host"),
+            port = o.optInt("port", 0),
+            username = o.optString("username"),
+            password = o.optString("password"),
+        )
     }
 }
