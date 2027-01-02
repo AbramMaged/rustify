@@ -433,17 +433,28 @@ object RustifyBridge {
             name to path
         }
 
-    suspend fun loadLocalFiles(): Result<List<Track>> =
-        invoke("local_files").map { data ->
-            Track.listFromJson(data.optJSONArray("tracks"))
+    private fun parseLocalFilesResponse(data: JSONObject): Pair<List<Track>, Map<String, String>> {
+        val tracks = Track.listFromJson(data.optJSONArray("tracks"))
+        val pathsObj = data.optJSONObject("paths")
+        val paths = HashMap<String, String>()
+        if (pathsObj != null) {
+            val keys = pathsObj.keys()
+            while (keys.hasNext()) {
+                val uri = keys.next()
+                val p = pathsObj.optString(uri)
+                if (p.isNotBlank()) paths[uri] = p
+            }
         }
+        return tracks to paths
+    }
 
-    suspend fun scanLocalFiles(folders: List<String>): Result<List<Track>> =
+    suspend fun loadLocalFiles(): Result<Pair<List<Track>, Map<String, String>>> =
+        invoke("local_files").map(::parseLocalFilesResponse)
+
+    suspend fun scanLocalFiles(folders: List<String>): Result<Pair<List<Track>, Map<String, String>>> =
         invoke("scan_local_files") {
             put("folders", JSONArray(folders))
-        }.map { data ->
-            Track.listFromJson(data.optJSONArray("tracks"))
-        }
+        }.map(::parseLocalFilesResponse)
 
     suspend fun loadProxySettings(): Result<ProxyConfig> =
         invoke("proxy_settings").map(ProxyConfig::fromJson)

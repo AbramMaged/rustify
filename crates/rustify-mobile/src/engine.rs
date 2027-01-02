@@ -1160,14 +1160,37 @@ impl MobileEngine {
                 Ok(json!({ "uri": playlist_uri }))
             }
             Command::PlayContext { label, uri, tracks, start } => {
-                // Prefer the full cached tracks in Rust to avoid large JNI copies and keep all artist URIs.
+                // Prefer the full cached tracks in Rust to avoid large JNI copies and keep all artist URIs,
+                // except for local files where Kotlin supplies filtered slices and Android MediaStore art URIs.
                 let cached = {
                     let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                     guard.as_ref().and_then(|s| s.contexts.get(&uri).cloned())
                 };
-                let resolved_tracks = match cached {
-                    Some(list) if !list.is_empty() => list,
-                    _ => tracks.into_iter().map(TrackDto::into_track).collect(),
+                let incoming: Vec<Track> = tracks.into_iter().map(TrackDto::into_track).collect();
+                let resolved_tracks = if uri == "rustify:local" && !incoming.is_empty() {
+                    incoming
+                } else {
+                    match cached {
+                        Some(mut list) if !list.is_empty() => {
+                            if !incoming.is_empty() {
+                                let incoming_art: HashMap<&str, &rustify_core::catalog::ImageSet> =
+                                    incoming
+                                        .iter()
+                                        .filter(|t| !t.art.sources.is_empty())
+                                        .map(|t| (t.uri.as_str(), &t.art))
+                                        .collect();
+                                for t in &mut list {
+                                    if t.art.sources.is_empty() {
+                                        if let Some(art) = incoming_art.get(t.uri.as_str()) {
+                                            t.art = (*art).clone();
+                                        }
+                                    }
+                                }
+                            }
+                            list
+                        }
+                        _ => incoming,
+                    }
                 };
                 if resolved_tracks.is_empty() {
                     return Err("no tracks available for context".into());
@@ -2046,24 +2069,34 @@ impl MobileEngine {
                 }))
             }
             Command::LocalFiles => {
-                let tracks: Vec<Track> = local_files::all_tracks();
+                let entries = local_files::load_registry();
+                let paths: HashMap<String, String> = entries
+                    .iter()
+                    .map(|f| (f.uri.clone(), f.path.to_string_lossy().into_owned()))
+                    .collect();
+                let tracks: Vec<Track> = entries.iter().map(local_files::LocalFile::as_track).collect();
                 self.cache_context("rustify:local", &tracks);
                 let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
-                Ok(json!({ "tracks": dtos }))
+                Ok(json!({ "tracks": dtos, "paths": paths }))
             }
             Command::ScanLocalFiles { folders } => {
-                let paths: Vec<PathBuf> = folders
+                let scan_paths: Vec<PathBuf> = folders
                     .into_iter()
                     .map(|f| PathBuf::from(f.trim()))
                     .filter(|p| !p.as_os_str().is_empty() && p.exists())
                     .collect();
-                if !paths.is_empty() {
-                    let _ = local_files::scan_and_register(&paths);
+                if !scan_paths.is_empty() {
+                    let _ = local_files::scan_and_register(&scan_paths);
                 }
-                let tracks: Vec<Track> = local_files::all_tracks();
+                let entries = local_files::load_registry();
+                let paths: HashMap<String, String> = entries
+                    .iter()
+                    .map(|f| (f.uri.clone(), f.path.to_string_lossy().into_owned()))
+                    .collect();
+                let tracks: Vec<Track> = entries.iter().map(local_files::LocalFile::as_track).collect();
                 self.cache_context("rustify:local", &tracks);
                 let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
-                Ok(json!({ "tracks": dtos }))
+                Ok(json!({ "tracks": dtos, "paths": paths }))
             }
             Command::ProxySettings => to_val(ProxyDto::from(&proxy::current())),
             Command::SetProxy { mode, host, port, username, password } => {

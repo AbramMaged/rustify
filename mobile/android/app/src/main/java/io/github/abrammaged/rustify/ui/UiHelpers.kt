@@ -105,13 +105,14 @@ fun CoverArt(
                 .build()
         }
     }
+    var failed by remember(url) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .clip(shape)
             .background(theme.surfaceHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (request == null) {
+        if (request == null || failed) {
             Icon(
                 imageVector = if (round) Icons.Rounded.Person else Icons.Rounded.Album,
                 contentDescription = null,
@@ -123,6 +124,7 @@ fun CoverArt(
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onError = { failed = true },
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -14,6 +14,9 @@ class RustifyApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .components {
+            add(LocalAudioArtFetcher.Factory(this@RustifyApp))
+        }
         .memoryCache {
             MemoryCache.Builder(this)
                 .maxSizePercent(0.25)

@@ -248,6 +248,24 @@ mod tests {
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed["ok"], true);
         assert!(parsed["data"]["tracks"].is_array());
+        assert!(parsed["data"]["paths"].is_object());
+
+        let local_art_uri = "rustify-local-art://audio?id=42&album=7&path=%2Fstorage%2Fsong.mp3";
+        let local_dto = TrackDto {
+            uri: "spotify:local:A:B:C:1000".into(),
+            title: "Song".into(),
+            artists: "Artist".into(),
+            artist_uri: None,
+            album_name: None,
+            album_uri: None,
+            duration_ms: 1000,
+            art_url: Some(local_art_uri.into()),
+            color: None,
+            playable: true,
+            explicit: false,
+        };
+        let roundtripped = TrackDto::from(&local_dto.into_track());
+        assert_eq!(roundtripped.art_url.as_deref(), Some(local_art_uri));
     }
 
     #[test]

@@ -579,8 +579,9 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadLocalFiles() {
         viewModelScope.launch {
-            RustifyBridge.loadLocalFiles().onSuccess { list ->
-                _ui.update { it.copy(localTracks = list) }
+            RustifyBridge.loadLocalFiles().onSuccess { (list, paths) ->
+                val enriched = enrichLocalTrackArt(list, paths)
+                _ui.update { it.copy(localTracks = enriched) }
             }
         }
     }
@@ -590,14 +591,43 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(localScanning = true) }
             val paths = withContext(Dispatchers.IO) { discoverDeviceAudioPaths() }
             RustifyBridge.scanLocalFiles(paths)
-                .onSuccess { list ->
-                    _ui.update { it.copy(localTracks = list, localScanning = false) }
-                    showToast("Found ${list.size} local audio file${if (list.size == 1) "" else "s"}")
+                .onSuccess { (list, filePaths) ->
+                    val enriched = enrichLocalTrackArt(list, filePaths)
+                    _ui.update { it.copy(localTracks = enriched, localScanning = false) }
+                    showToast("Found ${enriched.size} local audio file${if (enriched.size == 1) "" else "s"}")
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(localScanning = false) }
                     showToast(err.message ?: "Could not scan local files")
                 }
+        }
+    }
+
+    private suspend fun enrichLocalTrackArt(
+        tracks: List<Track>,
+        paths: Map<String, String>,
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext tracks
+        val mediaIndex = LocalAudioArt.queryMediaStoreIndex(getApplication())
+        tracks.map { track ->
+            val filePath = paths[track.uri]
+            val ids = if (filePath != null) {
+                mediaIndex[filePath] ?: runCatching { File(filePath).canonicalPath }.getOrNull()?.let { mediaIndex[it] }
+            } else {
+                null
+            }
+            if (ids != null || !filePath.isNullOrBlank()) {
+                track.copy(
+                    artUrl = LocalAudioArt.buildUri(
+                        audioId = ids?.first,
+                        albumId = ids?.second,
+                        filePath = filePath,
+                        fallbackFile = track.artUrl,
+                    ),
+                )
+            } else {
+                track
+            }
         }
     }
 
