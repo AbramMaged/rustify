@@ -11,13 +11,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Bolt
@@ -37,7 +38,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
@@ -48,7 +49,6 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
@@ -74,11 +74,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -88,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import io.github.abrammaged.rustify.ActiveSheet
 import io.github.abrammaged.rustify.AuthUiState
 import io.github.abrammaged.rustify.BrowseCard
@@ -145,7 +148,7 @@ fun LoginScreen(
                     }
                     Button(
                         onClick = onStartLogin,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(0.97f),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
                     ) {
@@ -201,7 +204,7 @@ fun LoginScreen(
 }
 
 /**
- * Exact Android Spotify left Profile Drawer opened by tapping the 32 dp avatar on Home/Search/Library.
+ * Exact Android Spotify left Profile Drawer (matching Image 3).
  */
 @Composable
 fun ProfileDrawerContent(
@@ -214,56 +217,64 @@ fun ProfileDrawerContent(
     val connect by vm.connect.collectAsState()
 
     ModalDrawerSheet(
-        drawerContainerColor = theme.bgTop,
+        drawerContainerColor = if (theme.isLight) theme.bgTop else Color(0xFF191919),
         drawerContentColor = theme.textPrimary,
-        modifier = Modifier.width(304.dp),
+        modifier = Modifier.width(312.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 20.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(bottom = 8.dp),
+            Surface(
+                color = if (theme.isLight) theme.surfaceHigh else Color(0xFF242424),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                CoverArt(url = ui.profile?.avatarUrl, round = true, sizeHintDp = 52, modifier = Modifier.size(48.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        ui.profile?.name?.ifBlank { null }
-                            ?: (ui.auth as? AuthUiState.SignedIn)?.username
-                            ?: "Spotify Account",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = theme.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (connect.connected) "Spotify Connect active" else "View profile",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (connect.connected) theme.accent else theme.textSecondary,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp),
+                ) {
+                    CoverArt(url = ui.profile?.avatarUrl, round = true, sizeHintDp = 52, modifier = Modifier.size(46.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            ui.profile?.name?.ifBlank { null }
+                                ?: (ui.auth as? AuthUiState.SignedIn)?.username
+                                ?: "Spotify Account",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = theme.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (connect.connected) "Spotify Connect active" else "View profile",
+                            fontSize = 12.5.sp,
+                            color = if (connect.connected) theme.accent else theme.textSecondary,
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider(color = theme.surfaceBorder)
+            Spacer(Modifier.height(4.dp))
 
-            DrawerNavRow(
-                icon = Icons.Rounded.Bolt,
-                label = "What's new",
-                onClick = {
-                    onCloseDrawer()
-                    vm.pushDetail(DetailRoute.WhatsNew)
-                },
-            )
             DrawerNavRow(
                 icon = Icons.Rounded.History,
                 label = "Recents",
                 onClick = {
                     onCloseDrawer()
                     vm.pushDetail(DetailRoute.Recents)
+                },
+            )
+            DrawerNavRow(
+                icon = Icons.Rounded.Bolt,
+                label = "What's new",
+                onClick = {
+                    onCloseDrawer()
+                    vm.pushDetail(DetailRoute.WhatsNew)
                 },
             )
             DrawerNavRow(
@@ -302,13 +313,13 @@ private fun DrawerNavRow(
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(25.dp))
         Column {
-            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = theme.textPrimary)
+            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = theme.textPrimary)
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
+                Text(subtitle, fontSize = 12.sp, color = theme.textSecondary)
             }
         }
     }
@@ -318,17 +329,18 @@ private fun DrawerNavRow(
 private fun AvatarButton(avatarUrl: String?, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(34.dp)
+            .pressScale(0.92f)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
-        CoverArt(url = avatarUrl, round = true, sizeHintDp = 40, modifier = Modifier.fillMaxSize())
+        CoverArt(url = avatarUrl, round = true, sizeHintDp = 44, modifier = Modifier.fillMaxSize())
     }
 }
 
 /**
- * Exact 1:1 Android Spotify Home screen:
- * Top-left 32 dp avatar + All / Music / Podcasts pills -> 2x4 compact 56 dp shortcut grid -> horizontal 152 dp shelves.
+ * Exact 1:1 Android Spotify Home screen (matching Image 5):
+ * Avatar + All/Music/Podcasts pills -> 2x4 compact 56 dp shortcut grid with animated PlayingEqBars -> horizontal shelves.
  */
 @Composable
 fun HomeScreen(
@@ -338,10 +350,10 @@ fun HomeScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val theme = LocalRustifyTheme.current
+    val player by vm.playback.collectAsState()
     val allSections = remember(ui.home) {
         ui.home?.sections.orEmpty().filter { it.cards.isNotEmpty() }
     }
-    // Pull first recent/top section (up to 8 cards) for Spotify's 2x4 quick-access shortcut grid
     val shortcutSection = remember(allSections, ui.homeFacet) {
         if (ui.homeFacet.isEmpty()) {
             allSections.firstOrNull { it.recent } ?: allSections.firstOrNull()?.takeIf { it.cards.size >= 4 }
@@ -353,14 +365,13 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(
             top = 10.dp,
-            bottom = bottomPadding.calculateBottomPadding() + 24.dp,
+            bottom = bottomPadding.calculateBottomPadding() + 20.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        // Sticky-feel Spotify top pill header with 32 dp avatar
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -385,12 +396,8 @@ fun HomeScreen(
                         )
                     }
                 } else {
-                    item {
-                        SpotifyPill(label = "Music", selected = ui.homeFacet == "music", onClick = { vm.loadHome("music") })
-                    }
-                    item {
-                        SpotifyPill(label = "Podcasts", selected = ui.homeFacet == "podcasts", onClick = { vm.loadHome("podcasts") })
-                    }
+                    item { SpotifyPill(label = "Music", selected = ui.homeFacet == "music", onClick = { vm.loadHome("music") }) }
+                    item { SpotifyPill(label = "Podcasts", selected = ui.homeFacet == "podcasts", onClick = { vm.loadHome("podcasts") }) }
                 }
             }
         }
@@ -415,7 +422,6 @@ fun HomeScreen(
                 }
             }
         } else {
-            // Exact Android Spotify 2x4 compact shortcut grid (56 dp tall, 4 dp radius, flush cover)
             if (shortcutCards.isNotEmpty()) {
                 item {
                     Column(
@@ -428,8 +434,12 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 pair.forEach { card ->
+                                    val isActive = card.uri.isNotEmpty() &&
+                                        (player.contextUri == card.uri || player.nowPlaying?.uri == card.uri)
                                     ShortcutGridTile(
                                         card = card,
+                                        isActive = isActive,
+                                        isPlaying = player.isPlaying,
                                         onClick = { vm.openCard(card) },
                                         modifier = Modifier.weight(1f),
                                     )
@@ -470,26 +480,40 @@ fun HomeScreen(
 @Composable
 private fun ShortcutGridTile(
     card: Card,
+    isActive: Boolean,
+    isPlaying: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalRustifyTheme.current
     Surface(
-        color = theme.surface,
+        color = if (theme.isSpotify && !theme.isLight) Color(0xFF282828) else theme.surface,
         shape = RoundedCornerShape(if (theme.isSpotify) 4.dp else theme.cardRadius),
         border = if (theme.isGlass) BorderStroke(1.dp, theme.surfaceBorder) else null,
         modifier = modifier
             .height(56.dp)
+            .pressScale(0.96f)
             .clickable(onClick = onClick),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CoverArt(
-                url = card.artUrl,
-                round = false,
-                sizeHintDp = 64,
-                radiusOverride = 0.dp,
-                modifier = Modifier.size(56.dp),
-            )
+            if (card.uri == "spotify:collection:tracks") {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .background(Brush.linearGradient(listOf(Color(0xFF4C3AE3), Color(0xFF9BEAD9)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+            } else {
+                CoverArt(
+                    url = card.artUrl,
+                    round = false,
+                    sizeHintDp = 64,
+                    radiusOverride = 0.dp,
+                    modifier = Modifier.size(56.dp),
+                )
+            }
             Text(
                 text = card.title,
                 fontSize = 12.5.sp,
@@ -498,15 +522,21 @@ private fun ShortcutGridTile(
                 color = theme.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).padding(start = 8.dp, end = if (isActive) 4.dp else 8.dp),
             )
+            if (isActive) {
+                PlayingEqBars(
+                    playing = isPlaying,
+                    color = theme.accent,
+                    modifier = Modifier.padding(end = 8.dp).size(width = 14.dp, height = 13.dp),
+                )
+            }
         }
     }
 }
 
 /**
- * Exact 1:1 Android Spotify Search screen:
- * Avatar + "Search" header -> Pure white 48 dp search bar -> 2-column colorful "Start browsing" category tiles.
+ * Exact 1:1 Android Spotify Search screen (matching Image 6).
  */
 @Composable
 fun SearchScreen(
@@ -517,9 +547,10 @@ fun SearchScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val theme = LocalRustifyTheme.current
+    val player by vm.playback.collectAsState()
     var searchTab by remember { mutableStateOf("top") }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -531,7 +562,6 @@ fun SearchScreen(
             Text("Search", style = MaterialTheme.typography.headlineMedium, color = theme.textPrimary)
         }
 
-        // Pure white Android Spotify search bar
         val barBg = if (theme.isLight) Color(0xFFE9E9EE) else Color.White
         val barFg = Color(0xFF121212)
         Surface(
@@ -586,19 +616,18 @@ fun SearchScreen(
         } else {
             val res = ui.searchResults
             if (res == null) {
-                // "Start browsing" colorful 2-column category grid
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = 14.dp,
-                        bottom = bottomPadding.calculateBottomPadding() + 24.dp,
+                        bottom = bottomPadding.calculateBottomPadding() + 20.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item {
-                        Text("Browse all", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                        Text("Start browsing", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
                     }
                     if (ui.browseLoading && ui.browseCards.isEmpty()) {
                         item {
@@ -644,7 +673,7 @@ fun SearchScreen(
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
                 ) {
                     if ((searchTab == "top" || searchTab == "songs") && res.tracks.isNotEmpty()) {
                         item { SectionHeader("Songs") }
@@ -653,6 +682,8 @@ fun SearchScreen(
                             TrackRow(
                                 track = track,
                                 active = activeTrackUri == track.uri,
+                                isPlaying = player.isPlaying,
+                                liked = ui.likedTracks[track.uri] == true,
                                 onClick = { vm.playContext("Search: ${res.query}", "search:${res.query.trim()}", idx) },
                                 onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
                             )
@@ -685,7 +716,8 @@ private fun BrowseCategoryTile(
     val bg = remember(card.color) { Color(card.color or 0xFF000000.toInt()) }
     Box(
         modifier = modifier
-            .height(96.dp)
+            .height(92.dp)
+            .pressScale(0.96f)
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .clickable(onClick = onClick),
@@ -695,7 +727,7 @@ private fun BrowseCategoryTile(
                 url = card.artUrl,
                 round = false,
                 sizeHintDp = 80,
-                radiusOverride = 4.dp,
+                radiusOverride = 5.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(66.dp)
@@ -719,9 +751,10 @@ private fun BrowseCategoryTile(
 }
 
 /**
- * Exact 1:1 Android Spotify Your Library screen:
- * Avatar + "Your Library" + Search + "+" Create Playlist -> Filter pills (incl. Podcasts & Downloaded)
- * -> Sort + Grid/List toggle -> Pinned Liked Songs & items.
+ * Exact 1:1 Android Spotify Your Library screen (matching Image 1):
+ * Avatar + "Your Library" + Downloads shortcut + Search + "+" Create
+ * -> Pills (Playlists, Podcasts, Albums, Artists, Downloaded, Local)
+ * -> Recents sort + Grid/List toggle -> 3-column Grid (with Liked Songs & green pins) or List!
  */
 @Composable
 fun LibraryScreen(
@@ -731,17 +764,18 @@ fun LibraryScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val theme = LocalRustifyTheme.current
+    val player by vm.playback.collectAsState()
     val appearance by vm.appearance.collectAsState()
     var searchOpen by remember { mutableStateOf(false) }
 
     val filters = remember {
         listOf(
-            "all" to "All",
             "playlist" to "Playlists",
+            "show" to "Podcasts",
             "album" to "Albums",
             "artist" to "Artists",
-            "show" to "Podcasts",
             "downloaded" to "Downloaded",
+            "local" to "Local",
         )
     }
     val sourceItems = if (ui.libraryFilter == "downloaded") ui.downloadedLibrary else ui.library
@@ -760,10 +794,10 @@ fun LibraryScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(
             top = 10.dp,
-            bottom = bottomPadding.calculateBottomPadding() + 24.dp,
+            bottom = bottomPadding.calculateBottomPadding() + 20.dp,
         ),
     ) {
         item {
@@ -779,6 +813,16 @@ fun LibraryScreen(
                     color = theme.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = {
+                    val next = if (ui.libraryFilter == "downloaded") "all" else "downloaded"
+                    vm.setLibraryFilter(next)
+                }) {
+                    Icon(
+                        Icons.Rounded.DownloadForOffline,
+                        contentDescription = "Downloaded",
+                        tint = if (ui.libraryFilter == "downloaded") theme.accent else theme.textPrimary,
+                    )
+                }
                 IconButton(onClick = {
                     searchOpen = !searchOpen
                     if (!searchOpen) vm.setLibrarySearch("")
@@ -833,17 +877,78 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (ui.libraryFilter != "all") {
+                    item {
+                        Surface(
+                            color = theme.buttonBg,
+                            shape = CircleShape,
+                            modifier = Modifier.size(34.dp).clip(CircleShape).clickable { vm.setLibraryFilter("all") },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Clear, contentDescription = "Clear filter", tint = theme.textPrimary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
                 items(filters) { (key, label) ->
                     SpotifyPill(
                         label = label,
                         selected = ui.libraryFilter == key,
-                        onClick = { vm.setLibraryFilter(key) },
+                        onClick = {
+                            vm.setLibraryFilter(if (ui.libraryFilter == key) "all" else key)
+                        },
                     )
                 }
             }
         }
 
-        // Sort + Grid/List view bar
+        // Local audio files mode (exported Rustify files + device music)
+        if (ui.libraryFilter == "local") {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "${ui.localTracks.size} local files",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = theme.textPrimary,
+                    )
+                    SpotifyPill(
+                        label = if (ui.localScanning) "Scanning…" else "Scan device",
+                        selected = false,
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = { if (!ui.localScanning) vm.scanLocalFiles() },
+                    )
+                }
+            }
+            if (ui.localTracks.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "No local music files scanned yet. Tap \"Scan device\" or use Track menu (⋮) → \"Download to device\" on any song.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.textSecondary,
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(ui.localTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                    TrackRow(
+                        track = track,
+                        active = player.nowPlaying?.uri == track.uri,
+                        isPlaying = player.isPlaying,
+                        liked = false,
+                        onClick = { vm.playContext("Local Files", "rustify:local", idx, ui.localTracks) },
+                        onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                    )
+                }
+            }
+            return@LazyColumn
+        }
+
+        // Sort + Grid/List toggle bar (matching Image 1)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -865,14 +970,15 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(Icons.Rounded.Sort, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(18.dp))
                     Text(
                         when (ui.librarySort) {
                             "alpha" -> "Alphabetical"
                             "creator" -> "Creator"
                             else -> "Recents"
                         },
-                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         color = theme.textPrimary,
                     )
                 }
@@ -884,42 +990,13 @@ fun LibraryScreen(
                         if (appearance.libraryGrid) Icons.AutoMirrored.Rounded.FormatListBulleted else Icons.Rounded.GridView,
                         contentDescription = "Toggle list or grid",
                         tint = theme.textPrimary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
         }
 
-        // Pinned Liked Songs (hidden when filtering strictly to Downloaded/Podcasts/Artists)
-        if (ui.libraryFilter == "all" || ui.libraryFilter == "playlist") {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { vm.openLikedSongs() }
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(RoundedCornerShape(if (theme.isSpotify) 4.dp else theme.coverRadius))
-                            .background(Brush.linearGradient(listOf(Color(0xFF4C3AE3), Color(0xFF8BE2D6)))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Liked Songs", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = theme.accent, modifier = Modifier.size(13.dp))
-                            Text("Playlist · Saved tracks", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
-                        }
-                    }
-                }
-            }
-        }
+        val includeLiked = ui.libraryFilter == "all" || ui.libraryFilter == "playlist"
 
         if (ui.libraryLoading && ui.library.isEmpty()) {
             item {
@@ -927,7 +1004,7 @@ fun LibraryScreen(
                     CircularProgressIndicator(color = theme.accent)
                 }
             }
-        } else if (filtered.isEmpty()) {
+        } else if (filtered.isEmpty() && !includeLiked) {
             item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -939,41 +1016,119 @@ fun LibraryScreen(
                 }
             }
         } else if (appearance.libraryGrid) {
-            val rows = filtered.chunked(3)
+            // Exact 3-column Spotify Grid including Liked Songs as tile #1 (Image 1)
+            val likedPlaceholder = LibraryItem(
+                uri = "spotify:collection:tracks",
+                kind = "liked_songs",
+                name = "Liked Songs",
+                subtitle = "Playlist · ${ui.profile?.name ?: "You"}",
+                artUrl = null,
+                color = null,
+                pinned = true,
+                count = null,
+            )
+            val gridItems = if (includeLiked) listOf(likedPlaceholder) + filtered else filtered
+            val rows = gridItems.chunked(3)
             items(rows.size, key = { idx -> "lib_grid_$idx" }) { rIdx ->
                 val chunk = rows[rIdx]
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     chunk.forEach { item ->
+                        val activeCollection = player.contextUri == item.uri
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .pressScale(0.96f)
                                 .clickable { vm.openLibraryItem(item) },
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            CoverArt(
-                                url = item.artUrl,
-                                round = item.kind == "artist",
-                                sizeHintDp = 140,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                            )
+                            if (item.kind == "liked_songs") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Brush.linearGradient(listOf(Color(0xFF4C3AE3), Color(0xFF9BEAD9)))),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(38.dp))
+                                }
+                            } else {
+                                CoverArt(
+                                    url = item.artUrl,
+                                    round = item.kind == "artist",
+                                    sizeHintDp = 150,
+                                    radiusOverride = if (theme.isSpotify) 6.dp else theme.coverRadius,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                                )
+                            }
                             Text(
                                 item.name,
-                                fontSize = 12.5.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = theme.textPrimary,
-                                maxLines = 1,
+                                color = if (activeCollection) theme.accent else theme.textPrimary,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (item.pinned) {
+                                    Icon(Icons.Rounded.PushPin, contentDescription = null, tint = theme.accent, modifier = Modifier.size(12.dp))
+                                }
+                                Text(
+                                    item.subtitle.ifBlank { item.kind.replaceFirstChar(Char::uppercase) },
+                                    fontSize = 11.5.sp,
+                                    color = theme.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     repeat(3 - chunk.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         } else {
+            if (includeLiked) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.openLikedSongs() }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(if (theme.isSpotify) 4.dp else theme.coverRadius))
+                                .background(Brush.linearGradient(listOf(Color(0xFF4C3AE3), Color(0xFF9BEAD9)))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Liked Songs",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (player.contextUri == "spotify:collection:tracks") theme.accent else theme.textPrimary,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.PushPin, contentDescription = null, tint = theme.accent, modifier = Modifier.size(13.dp))
+                                Text("Playlist · Saved tracks", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
             itemsIndexed(filtered, key = { idx, item -> "${idx}_${item.uri}" }) { _, item ->
+                val activeCollection = player.contextUri == item.uri
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -992,7 +1147,7 @@ fun LibraryScreen(
                         Text(
                             item.name,
                             style = MaterialTheme.typography.titleMedium,
-                            color = theme.textPrimary,
+                            color = if (activeCollection) theme.accent else theme.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1036,10 +1191,73 @@ fun DetailScreen(
     bottomPadding: PaddingValues,
 ) {
     val theme = LocalRustifyTheme.current
+    val player by vm.playback.collectAsState()
     val content = ui.detailContent ?: return
     val topRoute = ui.detailStack.lastOrNull()
 
-    Column(Modifier.fillMaxSize()) {
+    // Full-bleed edge-to-edge hero layouts (Artist, Album, Playlist) draw their own floating Back bar over the gradient/photo!
+    val fullBleed = content is DetailContent.Artist || content is DetailContent.Album || content is DetailContent.Playlist
+
+    if (fullBleed) {
+        when (content) {
+            is DetailContent.Playlist -> {
+                val p = content.page
+                TrackCollectionDetail(
+                    uri = p.uri,
+                    kind = "playlist",
+                    title = p.title,
+                    creator = p.owner,
+                    subtitle = "${p.tracks.size} songs",
+                    artUrl = p.artUrl,
+                    color = p.color,
+                    tracks = p.tracks,
+                    activeUri = activeTrackUri,
+                    isPlaying = player.isPlaying,
+                    isAlbum = false,
+                    ui = ui,
+                    vm = vm,
+                    bottomPadding = bottomPadding,
+                )
+            }
+            is DetailContent.Album -> {
+                val a = content.page
+                TrackCollectionDetail(
+                    uri = a.uri,
+                    kind = "album",
+                    title = a.title,
+                    creator = a.artists,
+                    subtitle = listOfNotNull(
+                        a.albumType.ifBlank { "Album" }.replaceFirstChar(Char::uppercase),
+                        a.year.takeIf(String::isNotBlank),
+                    ).joinToString(" · "),
+                    artUrl = a.artUrl,
+                    color = a.color,
+                    tracks = a.tracks,
+                    activeUri = activeTrackUri,
+                    isPlaying = player.isPlaying,
+                    isAlbum = true,
+                    ui = ui,
+                    vm = vm,
+                    bottomPadding = bottomPadding,
+                )
+            }
+            is DetailContent.Artist -> {
+                ArtistDetailPage(
+                    artist = content.page,
+                    activeTrackUri = activeTrackUri,
+                    isPlaying = player.isPlaying,
+                    shuffle = player.shuffle,
+                    ui = ui,
+                    vm = vm,
+                    bottomPadding = bottomPadding,
+                )
+            }
+            else -> Unit
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1075,124 +1293,12 @@ fun DetailScreen(
                 vm = vm,
                 bottomPadding = bottomPadding,
             )
-            is DetailContent.Playlist -> {
-                val p = content.page
-                TrackCollectionDetail(
-                    uri = p.uri,
-                    kind = "playlist",
-                    title = p.title,
-                    subtitle = listOfNotNull(p.owner.takeIf(String::isNotBlank), "${p.tracks.size} songs").joinToString(" · "),
-                    artUrl = p.artUrl,
-                    color = p.color,
-                    tracks = p.tracks,
-                    activeUri = activeTrackUri,
-                    ui = ui,
-                    vm = vm,
-                    bottomPadding = bottomPadding,
-                )
-            }
-            is DetailContent.Album -> {
-                val a = content.page
-                TrackCollectionDetail(
-                    uri = a.uri,
-                    kind = "album",
-                    title = a.title,
-                    subtitle = listOfNotNull(a.artists.takeIf(String::isNotBlank), a.year.takeIf(String::isNotBlank)).joinToString(" · "),
-                    artUrl = a.artUrl,
-                    color = a.color,
-                    tracks = a.tracks,
-                    activeUri = activeTrackUri,
-                    ui = ui,
-                    vm = vm,
-                    bottomPadding = bottomPadding,
-                )
-            }
-            is DetailContent.Artist -> {
-                val a = content.page
-                val headerTint = a.color?.let { lerp(Color(it or 0xFF000000.toInt()), theme.bgTop, 0.52f) } ?: theme.surface
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
-                ) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Brush.verticalGradient(listOf(headerTint, Color.Transparent)))
-                                .padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CoverArt(url = a.artUrl, round = true, modifier = Modifier.size(164.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(a.name, style = MaterialTheme.typography.headlineMedium, color = theme.textPrimary)
-                                if (a.verified) {
-                                    Icon(Icons.Rounded.Verified, contentDescription = "Verified", tint = Color(0xFF3D9BFF), modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            if (a.monthlyListeners > 0) {
-                                Text(
-                                    "${formatCount(a.monthlyListeners)} monthly listeners",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = theme.textSecondary,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val following = ui.savedCollections[a.uri] == true
-                                OutlinedButton(
-                                    onClick = { vm.toggleSaveCollection(a.uri) },
-                                    shape = CircleShape,
-                                ) {
-                                    Text(if (following) "Following" else "Follow", color = theme.textPrimary)
-                                }
-                                SpotifyPill(
-                                    label = "Radio",
-                                    selected = false,
-                                    icon = Icons.Rounded.Radio,
-                                    onClick = { vm.openRadio(a.uri, a.name) },
-                                )
-                                if (a.topTracks.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.playBg)
-                                            .clickable { vm.playContext(a.name, a.uri, 0) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = theme.playColor, modifier = Modifier.size(28.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (a.topTracks.isNotEmpty()) {
-                        item { SectionHeader("Popular") }
-                        itemsIndexed(a.topTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
-                            TrackRow(
-                                track = track,
-                                active = activeTrackUri == track.uri,
-                                onClick = { vm.playContext(a.name, a.uri, idx) },
-                                onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
-                            )
-                        }
-                    }
-                    if (a.albums.isNotEmpty()) {
-                        item { SectionHeader("Albums") }
-                        item { CardRow(a.albums, vm::openCard) }
-                    }
-                    if (a.singles.isNotEmpty()) {
-                        item { SectionHeader("Singles & EPs") }
-                        item { CardRow(a.singles, vm::openCard) }
-                    }
-                }
-            }
             is DetailContent.Show -> {
                 val show = content.page
                 val headerTint = show.color?.let { lerp(Color(it or 0xFF000000.toInt()), theme.bgTop, 0.55f) } ?: theme.surface
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
                 ) {
                     item {
                         Column(
@@ -1245,7 +1351,7 @@ fun DetailScreen(
                 val g = content.page
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     if (g.tiles.isNotEmpty()) {
@@ -1276,7 +1382,7 @@ fun DetailScreen(
             is DetailContent.Recents -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
                 ) {
                     if (content.items.isEmpty()) {
                         item {
@@ -1307,7 +1413,7 @@ fun DetailScreen(
             is DetailContent.WhatsNew -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 20.dp),
                 ) {
                     if (content.items.isEmpty()) {
                         item {
@@ -1338,25 +1444,223 @@ fun DetailScreen(
                     }
                 }
             }
+            else -> Unit
         }
     }
 }
 
 /**
- * Exact 1:1 Android Spotify Playlist / Album detail page:
- * Full cover-color gradient -> 220 dp cover -> action bar (Download, Save, Shuffle, 52 dp accent Play circle)
- * -> Pill toolbar (Mix, Radio, Sort) -> 58 dp track rows with active accent & E badge.
+ * Exact 1:1 Android Spotify Artist page (matching Image 7 — Men I Trust):
+ * Full-bleed edge-to-edge hero banner with floating circular Back & More buttons,
+ * huge 36 sp bold artist title + "Verified by Spotify", monthly listeners, Following pill,
+ * Shuffle w/ dot + 52 dp green Play circle, and numbered Popular track list (1, 2, 3...).
+ */
+@Composable
+private fun ArtistDetailPage(
+    artist: io.github.abrammaged.rustify.ArtistPage,
+    activeTrackUri: String?,
+    isPlaying: Boolean,
+    shuffle: Boolean,
+    ui: UiState,
+    vm: RustifyViewModel,
+    bottomPadding: PaddingValues,
+) {
+    val theme = LocalRustifyTheme.current
+    val heroImg = artist.headerUrl ?: artist.artUrl
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+        ) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(310.dp),
+                ) {
+                    if (!heroImg.isNullOrBlank()) {
+                        AsyncImage(
+                            model = heroImg,
+                            contentDescription = artist.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize().background(theme.surfaceHigh))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0x55000000), Color.Transparent, Color(0x99000000), theme.bgTop),
+                                ),
+                            ),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            artist.name,
+                            fontSize = 36.sp,
+                            lineHeight = 40.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (artist.verified) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Verified, contentDescription = null, tint = Color(0xFF4CB3FF), modifier = Modifier.size(18.dp))
+                                Text("Verified by Spotify", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (artist.monthlyListeners > 0) {
+                        Text(
+                            "${formatCount(artist.monthlyListeners)} monthly listeners",
+                            fontSize = 13.5.sp,
+                            color = theme.textSecondary,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val following = ui.savedCollections[artist.uri] == true
+                            OutlinedButton(
+                                onClick = { vm.toggleSaveCollection(artist.uri) },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, theme.textSecondary),
+                            ) {
+                                Text(
+                                    if (following) "Following" else "Follow",
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary,
+                                )
+                            }
+                            SpotifyPill(
+                                label = "Radio",
+                                selected = false,
+                                icon = Icons.Rounded.Radio,
+                                onClick = { vm.openRadio(artist.uri, artist.name) },
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = vm::toggleShuffle)
+                                    .padding(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    tint = if (shuffle) theme.accent else theme.textSecondary,
+                                    modifier = Modifier.size(25.dp),
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Box(Modifier.size(4.dp).clip(CircleShape).background(if (shuffle) theme.accent else Color.Transparent))
+                            }
+                            if (artist.topTracks.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .pressScale(0.92f)
+                                        .clip(CircleShape)
+                                        .background(theme.playBg)
+                                        .clickable { vm.playContext(artist.name, artist.uri, 0) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = theme.playColor, modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (artist.topTracks.isNotEmpty()) {
+                item { SectionHeader("Popular") }
+                itemsIndexed(artist.topTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                    TrackRow(
+                        track = track,
+                        active = activeTrackUri == track.uri,
+                        isPlaying = isPlaying,
+                        liked = ui.likedTracks[track.uri] == true,
+                        rankNumber = idx + 1,
+                        onClick = { vm.playContext(artist.name, artist.uri, idx) },
+                        onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                    )
+                }
+            }
+            if (artist.albums.isNotEmpty()) {
+                item { SectionHeader("Albums") }
+                item { CardRow(artist.albums, vm::openCard) }
+            }
+            if (artist.singles.isNotEmpty()) {
+                item { SectionHeader("Singles & EPs") }
+                item { CardRow(artist.singles, vm::openCard) }
+            }
+        }
+
+        // Floating circular Back & More buttons over hero image
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            FloatingCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { vm.popDetail() })
+            FloatingCircleButton(Icons.Rounded.Radio, "Artist Radio", onClick = { vm.openRadio(artist.uri, artist.name) })
+        }
+    }
+}
+
+/**
+ * Exact 1:1 Android Spotify Album / Playlist detail page (matching Image 8 — Forever Live Sessions):
+ * Full-bleed cover gradient with floating Back button, centered 224 dp cover with shadow,
+ * bold 24 sp title, creator + metadata, Save (green ✓), Download (↓), Shuffle w/ dot + 52 dp green Play circle,
+ * Mix / Radio / Sort pills, and clean Album or Playlist rows!
  */
 @Composable
 private fun TrackCollectionDetail(
     uri: String,
     kind: String,
     title: String,
+    creator: String,
     subtitle: String,
     artUrl: String?,
     color: Int?,
     tracks: List<Track>,
     activeUri: String?,
+    isPlaying: Boolean,
+    isAlbum: Boolean,
     ui: UiState,
     vm: RustifyViewModel,
     bottomPadding: PaddingValues,
@@ -1380,168 +1684,220 @@ private fun TrackCollectionDetail(
     val headerTint = remember(color, theme, coverStrength) {
         val raw = color?.let { Color(it or 0xFF000000.toInt()) }
         if (raw != null && coverStrength > 0.01f) {
-            lerp(theme.bgTop, lerp(raw, Color(0xFF121212), 0.36f), coverStrength)
+            lerp(theme.bgTop, lerp(raw, Color(0xFF101010), 0.28f), coverStrength)
         } else {
             theme.surface
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
-    ) {
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(headerTint, Color.Transparent)))
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CoverArt(
-                        url = artUrl,
-                        round = false,
-                        sizeHintDp = 320,
-                        modifier = Modifier.size(220.dp),
-                    )
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = theme.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle.isNotBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = theme.textSecondary)
-                }
-
-                // Action bar: Download, Save, Radio on left; Shuffle + 52 dp Play circle on right
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 24.dp),
+        ) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(headerTint, lerp(headerTint, theme.bgTop, 0.55f), Color.Transparent)))
+                        .statusBarsPadding()
+                        .padding(start = 18.dp, end = 18.dp, top = 28.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (uri != "spotify:collection:tracks") {
-                            IconButton(
-                                onClick = {
-                                    if (isDownloaded) vm.removeDownload(uri, title)
-                                    else if (!isDownloadingThis) vm.downloadContext(uri, title, kind)
-                                },
-                            ) {
-                                if (isDownloadingThis) {
-                                    CircularProgressIndicator(
-                                        color = theme.accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                } else {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CoverArt(
+                            url = artUrl,
+                            round = false,
+                            sizeHintDp = 340,
+                            radiusOverride = if (theme.isSpotify) 6.dp else theme.coverRadius,
+                            modifier = Modifier
+                                .size(224.dp)
+                                .shadow(18.dp, RoundedCornerShape(if (theme.isSpotify) 6.dp else theme.coverRadius)),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = theme.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (creator.isNotBlank()) {
+                        Text(creator, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = theme.textPrimary)
+                    }
+                    if (subtitle.isNotBlank()) {
+                        Text(subtitle, fontSize = 12.5.sp, color = theme.textSecondary)
+                    }
+
+                    // Action bar: Save (✓), Download (↓) on left; Shuffle w/ dot + 52 dp green Play circle on right
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (uri != "spotify:collection:tracks") {
+                                IconButton(onClick = { vm.toggleSaveCollection(uri) }) {
                                     Icon(
-                                        imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline,
-                                        contentDescription = if (isDownloaded) "Remove download" else "Download",
-                                        tint = if (isDownloaded) theme.accent else theme.textSecondary,
-                                        modifier = Modifier.size(25.dp),
+                                        imageVector = if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                        contentDescription = if (isSaved) "Saved" else "Save",
+                                        tint = if (isSaved) theme.accent else theme.textSecondary,
+                                        modifier = Modifier.size(27.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (isDownloaded) vm.removeDownload(uri, title)
+                                        else if (!isDownloadingThis) vm.downloadContext(uri, title, kind)
+                                    },
+                                ) {
+                                    if (isDownloadingThis) {
+                                        CircularProgressIndicator(
+                                            color = theme.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline,
+                                            contentDescription = if (isDownloaded) "Remove offline download" else "Download for offline",
+                                            tint = if (isDownloaded) theme.accent else theme.textSecondary,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = vm::toggleShuffle)
+                                    .padding(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    tint = if (player.shuffle) theme.accent else theme.textSecondary,
+                                    modifier = Modifier.size(25.dp),
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Box(Modifier.size(4.dp).clip(CircleShape).background(if (player.shuffle) theme.accent else Color.Transparent))
+                            }
+                            if (tracks.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .pressScale(0.92f)
+                                        .clip(CircleShape)
+                                        .background(theme.playBg)
+                                        .clickable { vm.playContext(title, uri, 0) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play",
+                                        tint = theme.playColor,
+                                        modifier = Modifier.size(32.dp),
                                     )
                                 }
                             }
-                            IconButton(onClick = { vm.toggleSaveCollection(uri) }) {
-                                Icon(
-                                    imageVector = if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-                                    contentDescription = if (isSaved) "Saved" else "Save",
-                                    tint = if (isSaved) theme.accent else theme.textSecondary,
-                                    modifier = Modifier.size(25.dp),
-                                )
-                            }
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IconButton(onClick = vm::toggleShuffle) {
-                            Icon(
-                                Icons.Rounded.Shuffle,
-                                contentDescription = "Shuffle",
-                                tint = if (player.shuffle) theme.accent else theme.textSecondary,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                        if (tracks.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(CircleShape)
-                                    .background(theme.playBg)
-                                    .clickable { vm.playContext(title, uri, 0) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play",
-                                    tint = theme.playColor,
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (isDownloadingThis && dlProgress.total > 0) {
-                    LinearProgressIndicator(
-                        progress = { dlProgress.done.toFloat() / dlProgress.total.toFloat() },
-                        modifier = Modifier.fillMaxWidth().height(3.dp),
-                        color = theme.accent,
-                        trackColor = theme.buttonBg,
-                    )
-                }
-
-                // Exact Spotify pill toolbar directly under actions: Mix, Radio, Sort
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SpotifyPill(
-                        label = if (ui.playbackExtras.mixEnabled) "Mix · ${ui.playbackExtras.mixPreset}" else "Mix",
-                        selected = ui.playbackExtras.mixEnabled,
-                        icon = Icons.Rounded.Tune,
-                        onClick = { vm.openSheet(ActiveSheet.Mix) },
-                    )
-                    if (uri != "spotify:collection:tracks") {
-                        SpotifyPill(
-                            label = "Radio",
-                            selected = false,
-                            icon = Icons.Rounded.Radio,
-                            onClick = { vm.openRadio(uri, title) },
+                    if (isDownloadingThis && dlProgress.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { dlProgress.done.toFloat() / dlProgress.total.toFloat() },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = theme.accent,
+                            trackColor = theme.buttonBg,
                         )
                     }
-                    SpotifyPill(
-                        label = when (sortMode) {
-                            "title" -> "Sort: Title"
-                            "artist" -> "Sort: Artist"
-                            else -> "Sort"
-                        },
-                        selected = sortMode != "default",
-                        icon = Icons.Rounded.Sort,
-                        onClick = {
-                            sortMode = when (sortMode) {
-                                "default" -> "title"
-                                "title" -> "artist"
-                                else -> "default"
-                            }
-                        },
-                    )
+
+                    // Pill toolbar: Mix, Radio, Sort
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SpotifyPill(
+                            label = if (ui.playbackExtras.mixEnabled) "Mix · ${ui.playbackExtras.mixPreset}" else "Mix",
+                            selected = ui.playbackExtras.mixEnabled,
+                            icon = Icons.Rounded.Tune,
+                            onClick = { vm.openSheet(ActiveSheet.Mix) },
+                        )
+                        if (uri != "spotify:collection:tracks") {
+                            SpotifyPill(
+                                label = "Radio",
+                                selected = false,
+                                icon = Icons.Rounded.Radio,
+                                onClick = { vm.openRadio(uri, title) },
+                            )
+                        }
+                        SpotifyPill(
+                            label = when (sortMode) {
+                                "title" -> "Sort: Title"
+                                "artist" -> "Sort: Artist"
+                                else -> "Sort"
+                            },
+                            selected = sortMode != "default",
+                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            onClick = {
+                                sortMode = when (sortMode) {
+                                    "default" -> "title"
+                                    "title" -> "artist"
+                                    else -> "default"
+                                }
+                            },
+                        )
+                    }
                 }
+            }
+
+            itemsIndexed(displayTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
+                TrackRow(
+                    track = track,
+                    active = activeUri == track.uri,
+                    isPlaying = isPlaying,
+                    liked = ui.likedTracks[track.uri] == true,
+                    showCover = !isAlbum,
+                    onClick = {
+                        if (sortMode == "default") vm.playContext(title, uri, idx)
+                        else vm.playContext(title, uri, idx, displayTracks)
+                    },
+                    onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
+                )
             }
         }
 
-        itemsIndexed(displayTracks, key = { idx, t -> "${t.uri}_$idx" }) { idx, track ->
-            TrackRow(
-                track = track,
-                active = activeUri == track.uri,
-                onClick = {
-                    if (sortMode == "default") vm.playContext(title, uri, idx)
-                    else vm.playContext(title, uri, idx, displayTracks)
-                },
-                onMore = { vm.openSheet(ActiveSheet.TrackMenu(track)) },
-            )
+        // Floating circular Back button right over the cover gradient (matching Image 8)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            FloatingCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { vm.popDetail() })
         }
+    }
+}
+
+@Composable
+private fun FloatingCircleButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .pressScale(0.90f)
+            .clip(CircleShape)
+            .background(Color(0x66000000))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -1630,6 +1986,7 @@ private fun MediaCard(card: Card, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(widthDp)
+            .pressScale(0.96f)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1665,6 +2022,10 @@ private fun MediaCard(card: Card, onClick: () -> Unit) {
 private fun TrackRow(
     track: Track,
     active: Boolean,
+    isPlaying: Boolean,
+    liked: Boolean,
+    showCover: Boolean = true,
+    rankNumber: Int? = null,
     onClick: () -> Unit,
     onMore: () -> Unit,
 ) {
@@ -1673,25 +2034,36 @@ private fun TrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverArt(
-            url = track.artUrl,
-            round = false,
-            sizeHintDp = 56,
-            radiusOverride = if (theme.isSpotify) 4.dp else theme.coverRadius,
-            modifier = Modifier.size(48.dp),
-        )
-        Spacer(Modifier.width(12.dp))
+        if (rankNumber != null) {
+            Text(
+                text = rankNumber.toString(),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (active) theme.accent else theme.textSecondary,
+                modifier = Modifier.width(24.dp),
+            )
+        }
+        if (showCover) {
+            CoverArt(
+                url = track.artUrl,
+                round = false,
+                sizeHintDp = 56,
+                radiusOverride = if (theme.isSpotify) 4.dp else theme.coverRadius,
+                modifier = Modifier.size(48.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (active) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = theme.accent, modifier = Modifier.size(15.dp))
+                    PlayingEqBars(playing = isPlaying, color = theme.accent)
                 }
                 Text(
                     track.title,
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (active) theme.accent else theme.textPrimary,
                     maxLines = 1,
@@ -1718,6 +2090,14 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (liked) {
+            Icon(
+                Icons.Rounded.CheckCircle,
+                contentDescription = "Saved",
+                tint = theme.accent,
+                modifier = Modifier.padding(end = 2.dp).size(19.dp),
+            )
         }
         IconButton(onClick = onMore) {
             Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = theme.textSecondary)

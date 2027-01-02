@@ -3,7 +3,9 @@ package io.github.abrammaged.rustify
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import android.os.SystemClock
+import java.io.File
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
@@ -108,6 +110,8 @@ data class UiState(
     val browseLoading: Boolean = false,
     val library: List<LibraryItem> = emptyList(),
     val downloadedLibrary: List<LibraryItem> = emptyList(),
+    val localTracks: List<Track> = emptyList(),
+    val localScanning: Boolean = false,
     val libraryFilter: String = "all",
     val librarySort: String = "recents",
     val librarySearch: String = "",
@@ -116,6 +120,7 @@ data class UiState(
     val audioSettings: AudioSettings = AudioSettings(),
     val playbackExtras: PlaybackExtras = PlaybackExtras(),
     val currentTempo: TrackTempo? = null,
+    val currentArtist: ArtistPage? = null,
     val storageInfo: StorageInfo = StorageInfo(),
     val proxyConfig: ProxyConfig = ProxyConfig(),
     val playerExpanded: Boolean = false,
@@ -151,7 +156,7 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     private val _colorThemes = MutableStateFlow<List<ColorThemeData>>(listOf(ColorThemeData.default()))
     val colorThemes: StateFlow<List<ColorThemeData>> = _colorThemes.asStateFlow()
 
-    private val _eqSpectrum = MutableStateFlow<List<Float>>(List(24) { 0f })
+    private val _eqSpectrum = MutableStateFlow<List<Float>>(List(30) { 0f })
     val eqSpectrum: StateFlow<List<Float>> = _eqSpectrum.asStateFlow()
 
     private val _downloadProgress = MutableStateFlow(DownloadProgress())
@@ -252,10 +257,26 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
                 lastCheckedTrackUri = currUri
                 checkLiked(currUri)
                 loadTempoForTrack(currUri)
+                loadArtistForTrack(snap.nowPlaying?.artistUri)
                 loadPlaybackExtras()
             }
             if (currUri != prevUri && (_ui.value.lyricsVisible || _ui.value.playerExpanded)) {
                 loadLyricsForCurrent()
+            }
+        }
+    }
+
+    private fun loadArtistForTrack(artistUri: String?) {
+        if (artistUri.isNullOrBlank()) {
+            _ui.update { it.copy(currentArtist = null) }
+            return
+        }
+        if (_ui.value.currentArtist?.uri == artistUri) return
+        viewModelScope.launch {
+            RustifyBridge.loadArtist(artistUri).onSuccess { page ->
+                if (_playback.value.nowPlaying?.artistUri == artistUri) {
+                    _ui.update { it.copy(currentArtist = page) }
+                }
             }
         }
     }
@@ -401,14 +422,16 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             ActiveSheet.Equalizer -> {
                 spectrumJob = viewModelScope.launch {
                     while (true) {
+                        val pro = _ui.value.audioSettings.eqPro
+                        val barCount = if (pro) 60 else 30
                         if (_playback.value.isPlaying) {
-                            RustifyBridge.loadEqSpectrum().onSuccess { bars ->
+                            RustifyBridge.loadEqSpectrum(pro).onSuccess { bars ->
                                 if (bars.isNotEmpty()) _eqSpectrum.value = bars
                             }
-                        } else {
-                            _eqSpectrum.value = List(24) { 0f }
+                        } else if (_eqSpectrum.value.size != barCount || _eqSpectrum.value.any { it > 0.005f }) {
+                            _eqSpectrum.value = List(barCount) { 0f }
                         }
-                        delay(66)
+                        delay(33)
                     }
                 }
             }
@@ -505,6 +528,63 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
     fun setLibraryFilter(filter: String) {
         _ui.update { it.copy(libraryFilter = filter) }
         if (filter == "downloaded") loadStorageInfo()
+        if (filter == "local") loadLocalFiles()
+    }
+
+    fun localExportDir(): File {
+        val app = getApplication<Application>()
+        val base = app.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+            ?: File(app.filesDir, "Music")
+        return File(base, "Rustify").apply { mkdirs() }
+    }
+
+    fun loadLocalFiles() {
+        viewModelScope.launch {
+            RustifyBridge.loadLocalFiles().onSuccess { list ->
+                _ui.update { it.copy(localTracks = list) }
+            }
+        }
+    }
+
+    fun scanLocalFiles() {
+        viewModelScope.launch {
+            _ui.update { it.copy(localScanning = true) }
+            val dirs = buildList {
+                add(localExportDir().absolutePath)
+                val app = getApplication<Application>()
+                app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath?.let(::add)
+                runCatching {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                }.getOrNull()?.takeIf { it.isDirectory && it.canRead() }?.absolutePath?.let(::add)
+                runCatching {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                }.getOrNull()?.takeIf { it.isDirectory && it.canRead() }?.absolutePath?.let(::add)
+            }.distinct()
+            RustifyBridge.scanLocalFiles(dirs)
+                .onSuccess { list ->
+                    _ui.update { it.copy(localTracks = list, localScanning = false) }
+                    showToast("Found ${list.size} local audio file${if (list.size == 1) "" else "s"}")
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(localScanning = false) }
+                    showToast(err.message ?: "Could not scan local files")
+                }
+        }
+    }
+
+    fun exportTrackToDevice(track: Track) {
+        viewModelScope.launch {
+            val dir = localExportDir()
+            showToast("Saving \"${track.title}\" to device…")
+            RustifyBridge.exportTrack(track, dir.absolutePath)
+                .onSuccess { fileName ->
+                    showToast("Saved $fileName")
+                    loadLocalFiles()
+                }
+                .onFailure { err ->
+                    showToast(err.message ?: "Could not save track to device")
+                }
+        }
     }
 
     fun setLibrarySort(sort: String) {
@@ -697,6 +777,17 @@ class RustifyViewModel(app: Application) : AndroidViewModel(app) {
             cacheDetail(route, content)
             if (seq == detailSeq && _ui.value.detailStack.lastOrNull() == route) {
                 _ui.update { it.copy(detailContent = content) }
+            }
+            val trackUris = when (content) {
+                is DetailContent.Album -> content.page.tracks.take(40).map { it.uri }
+                is DetailContent.Playlist -> content.page.tracks.take(40).map { it.uri }
+                is DetailContent.Artist -> content.page.topTracks.take(20).map { it.uri }
+                else -> emptyList()
+            }
+            if (trackUris.isNotEmpty()) {
+                RustifyBridge.checkSaved(trackUris).onSuccess { map ->
+                    _ui.update { it.copy(likedTracks = it.likedTracks + map) }
+                }
             }
         }
     }

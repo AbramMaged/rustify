@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SpeakerGroup
@@ -273,6 +274,18 @@ fun SettingsScreen(
                         )
                     }
                 }
+                HorizontalDivider(color = theme.surfaceBorder, modifier = Modifier.padding(vertical = 10.dp))
+                SettingsLinkRow(
+                    icon = Icons.Rounded.FolderOpen,
+                    title = "Local music & exported songs",
+                    subtitle = "${ui.localTracks.size} local files · Tap to scan Music/Rustify & Downloads",
+                    onClick = vm::scanLocalFiles,
+                )
+                Text(
+                    "Save folder: ${vm.localExportDir().absolutePath}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = theme.textSecondary,
+                )
             }
         }
 

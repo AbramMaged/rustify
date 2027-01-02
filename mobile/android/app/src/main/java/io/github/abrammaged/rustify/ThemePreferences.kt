@@ -87,6 +87,7 @@ data class UiAppearancePrefs(
     val cornerRadiusDp: Int = 8,
     val coverRadiusDp: Int = 6,
     val density: DensityPreset = DensityPreset.Default,
+    val uiScale: Float = 1.0f,
     val snow: Boolean = false,
     val libraryGrid: Boolean = false,
     val artworkQuality: ArtworkQuality = ArtworkQuality.Default,
@@ -112,6 +113,7 @@ object ThemePreferences {
             cornerRadiusDp = p.getInt("corner_radius", 8).coerceIn(0, 24),
             coverRadiusDp = p.getInt("cover_radius", 6).coerceIn(0, 20),
             density = DensityPreset.fromId(p.getString("density", "default")),
+            uiScale = p.getFloat("ui_scale", 1.0f).coerceIn(0.70f, 1.30f),
             snow = p.getBoolean("snow", false),
             libraryGrid = p.getBoolean("library_grid", false),
             artworkQuality = ArtworkQuality.fromId(p.getString("artwork_quality", "default")),
@@ -134,6 +136,7 @@ object ThemePreferences {
             .putInt("corner_radius", prefs.cornerRadiusDp)
             .putInt("cover_radius", prefs.coverRadiusDp)
             .putString("density", prefs.density.id)
+            .putFloat("ui_scale", prefs.uiScale)
             .putBoolean("snow", prefs.snow)
             .putBoolean("library_grid", prefs.libraryGrid)
             .putString("artwork_quality", prefs.artworkQuality.id)

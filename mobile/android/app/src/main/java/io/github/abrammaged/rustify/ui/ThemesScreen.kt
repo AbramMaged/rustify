@@ -27,8 +27,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -397,11 +395,14 @@ private fun AppearanceControlsSection(
                 Text("Color from the cover", style = MaterialTheme.typography.bodyMedium, color = theme.textPrimary)
                 Text("${(appearance.coverColorStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
             }
-            Slider(
+            SpotifySeekBar(
                 value = appearance.coverColorStrength,
-                onValueChange = { v -> vm.updateAppearance { it.copy(coverColorStrength = v) } },
                 valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = theme.accent),
+                onValueChange = { v -> vm.updateAppearance { it.copy(coverColorStrength = v) } },
+                onValueChangeFinished = {},
+                activeColor = theme.accent,
+                inactiveColor = theme.buttonBg,
+                thumbColor = theme.textPrimary,
             )
         }
 
@@ -412,27 +413,84 @@ private fun AppearanceControlsSection(
                 Text("Corners of panels", style = MaterialTheme.typography.bodyMedium, color = theme.textPrimary)
                 Text("${appearance.cornerRadiusDp} dp", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
             }
-            Slider(
+            SpotifySeekBar(
                 value = appearance.cornerRadiusDp.toFloat(),
-                onValueChange = { v -> vm.updateAppearance { it.copy(cornerRadiusDp = v.roundToInt()) } },
                 valueRange = 0f..24f,
-                colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = theme.accent),
+                onValueChange = { v -> vm.updateAppearance { it.copy(cornerRadiusDp = v.roundToInt()) } },
+                onValueChangeFinished = {},
+                activeColor = theme.accent,
+                inactiveColor = theme.buttonBg,
+                thumbColor = theme.textPrimary,
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Corners of covers", style = MaterialTheme.typography.bodyMedium, color = theme.textPrimary)
                 Text("${appearance.coverRadiusDp} dp", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
             }
-            Slider(
+            SpotifySeekBar(
                 value = appearance.coverRadiusDp.toFloat(),
-                onValueChange = { v -> vm.updateAppearance { it.copy(coverRadiusDp = v.roundToInt()) } },
                 valueRange = 0f..20f,
-                colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = theme.accent),
+                onValueChange = { v -> vm.updateAppearance { it.copy(coverRadiusDp = v.roundToInt()) } },
+                onValueChangeFinished = {},
+                activeColor = theme.accent,
+                inactiveColor = theme.buttonBg,
+                thumbColor = theme.textPrimary,
             )
         }
 
         ThemeCard {
             Text("For every theme", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
             Spacer(Modifier.height(10.dp))
+
+            // Desktop-parity UI Scale / Zoom level (70% .. 130% + Reset)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text("Zoom level", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = theme.textPrimary)
+                    Text("${(appearance.uiScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = theme.accent)
+                }
+                SpotifyPill(
+                    label = "Reset",
+                    selected = false,
+                    onClick = { vm.updateAppearance { it.copy(uiScale = 1.0f, density = DensityPreset.Default) } },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val zoomSteps = listOf(0.70f, 0.80f, 0.90f, 1.00f, 1.10f, 1.20f, 1.30f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                zoomSteps.forEach { step ->
+                    val active = kotlin.math.abs(appearance.uiScale - step) < 0.03f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { vm.updateAppearance { it.copy(uiScale = step) } }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(if (active) theme.accent else Color.Transparent)
+                                .border(1.5.dp, if (active) theme.accent else theme.textSecondary, CircleShape),
+                        )
+                        Text(
+                            "${(step * 100).roundToInt()}%",
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) theme.accent else theme.textSecondary,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

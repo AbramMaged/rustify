@@ -21,12 +21,12 @@ use rustify_core::login::{self, DevicePoll};
 use rustify_core::mix::{self, FxStyle, LoopStyle, Preset, Song, Transition};
 use rustify_core::proxy::{self, ProxySettings};
 use rustify_core::{
-    actions, canvas, lyrics, podcast, readings, spclient, user_data, ApiClient, AudioCache,
-    AuthSession, Pathfinder, SpClient,
+    actions, canvas, local_files, lyrics, podcast, readings, spclient, user_data, ApiClient,
+    AudioCache, AuthSession, Pathfinder, SpClient,
 };
 use rustify_player::{
     AbRepeatAction, EqConfig, Paces, Player, PlayerCommand, RepeatMode, Spectrum, TempoUnit,
-    Transpose, VolumeLevel, MAX_TRANSPOSE,
+    Transpose, VolumeLevel, BASIC, MAX_TRANSPOSE, PRO_FREQ,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -282,7 +282,10 @@ pub enum Command {
     ClearQueue,
     Stop,
     AudioSettings,
-    EqSpectrum,
+    EqSpectrum {
+        #[serde(default)]
+        pro: Option<bool>,
+    },
     SetAudioQuality { quality: String },
     SetDownloadQuality { quality: String },
     SetNormalize { enabled: bool, level: String },
@@ -352,6 +355,9 @@ pub enum Command {
     DownloadStatus,
     RemoveDownload { uri: String },
     DownloadedLibrary,
+    ExportTrack { track: TrackDto, folder: String },
+    LocalFiles,
+    ScanLocalFiles { folders: Vec<String> },
     ProxySettings,
     SetProxy {
         mode: String,
@@ -385,7 +391,7 @@ struct SignedIn {
     /// without re-serializing large track lists back across JNI.
     contexts: HashMap<String, Vec<Track>>,
     audio_prefs: MobileAudioPrefs,
-    spectrum: Mutex<(Spectrum, [f32; 24])>,
+    spectrum: Mutex<(Spectrum, Vec<f32>)>,
     download_progress: Arc<Mutex<DownloadProgressDto>>,
 }
 
@@ -515,7 +521,7 @@ impl MobileEngine {
             username: username.clone(),
             contexts: HashMap::new(),
             audio_prefs,
-            spectrum: Mutex::new((Spectrum::default(), [0.0; 24])),
+            spectrum: Mutex::new((Spectrum::default(), Vec::new())),
             download_progress: Arc::new(Mutex::new(DownloadProgressDto::default())),
         });
         LoginStatusDto {
@@ -714,17 +720,24 @@ impl MobileEngine {
             }
             Command::LikedSongs => {
                 let (api, sp, _, viewer) = self.require_clients()?;
-                let page = self.run_async(catalog::load_liked_songs_for(&sp, &api, viewer.as_deref()))?;
+                let page = match self.run_async(catalog::load_liked_songs_for(&sp, &api, viewer.as_deref())) {
+                    Ok(p) => p,
+                    Err(e) => offline_playlist_fallback(catalog::COLLECTION_TRACKS_URI).ok_or(e)?,
+                };
                 self.cache_context(catalog::COLLECTION_TRACKS_URI, &page.tracks);
                 self.cache_context(&page.uri, &page.tracks);
                 to_val(PlaylistDto::from(&page))
             }
             Command::Playlist { uri } => {
                 let (api, sp, _, viewer) = self.require_clients()?;
-                let page = if uri == catalog::COLLECTION_TRACKS_URI || uri == catalog::LIKED_SONGS_URI {
-                    self.run_async(catalog::load_liked_songs_for(&sp, &api, viewer.as_deref()))?
+                let net_res = if uri == catalog::COLLECTION_TRACKS_URI || uri == catalog::LIKED_SONGS_URI {
+                    self.run_async(catalog::load_liked_songs_for(&sp, &api, viewer.as_deref()))
                 } else {
-                    self.run_async(catalog::load_playlist_for(&sp, &api, &uri, viewer.as_deref()))?
+                    self.run_async(catalog::load_playlist_for(&sp, &api, &uri, viewer.as_deref()))
+                };
+                let page = match net_res {
+                    Ok(p) => p,
+                    Err(e) => offline_playlist_fallback(&uri).ok_or(e)?,
                 };
                 self.cache_context(&uri, &page.tracks);
                 self.cache_context(&page.uri, &page.tracks);
@@ -732,7 +745,10 @@ impl MobileEngine {
             }
             Command::Album { uri } => {
                 let (_, _, pf, _) = self.require_clients()?;
-                let page = self.run_async(catalog::load_album(&pf, &uri))?;
+                let page = match self.run_async(catalog::load_album(&pf, &uri)) {
+                    Ok(a) => a,
+                    Err(e) => offline_album_fallback(&uri).ok_or(e)?,
+                };
                 self.cache_context(&uri, &page.tracks);
                 to_val(AlbumDto::from(&page))
             }
@@ -750,8 +766,25 @@ impl MobileEngine {
                 to_val(ShowPageDto::from(&page))
             }
             Command::Lyrics { track_uri } => {
+                if local_files::is_local_uri(&track_uri) {
+                    if let Some(data) = local_files::path_for_uri(&track_uri)
+                        .and_then(|p| local_files::lyrics(&p))
+                    {
+                        return to_val(LyricsDto::from_with_readings(&data, &[], false, false));
+                    }
+                    return to_val(empty_lyrics_dto());
+                }
                 let (api, _, _, _) = self.require_clients()?;
-                let data = self.run_async(lyrics::load_lyrics(&api, &track_uri))?;
+                let data = match self.run_async(lyrics::load_lyrics(&api, &track_uri)) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let lower = e.to_ascii_lowercase();
+                        if lower.contains("404") || lower.contains("not found") || lower.contains("no lyrics") {
+                            return to_val(empty_lyrics_dto());
+                        }
+                        return Err(e);
+                    }
+                };
                 let raw_lines: Vec<String> = data.lines.iter().map(|l| l.words.clone()).collect();
                 let (want_furi, want_roman) =
                     readings::wanted(raw_lines.iter().map(String::as_str));
@@ -959,15 +992,26 @@ impl MobileEngine {
                 };
                 to_val(dto)
             }
-            Command::EqSpectrum => {
+            Command::EqSpectrum { pro } => {
                 let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
                 let bars = if let Some(s) = guard.as_ref() {
+                    let use_pro = pro.unwrap_or(s.audio_prefs.eq_pro);
+                    let indices: &[usize] = if use_pro {
+                        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                    } else {
+                        &BASIC
+                    };
+                    let count = indices.len() * 5;
+                    let edges = desktop_spectrum_edges(indices, count);
                     let mut sp = s.spectrum.lock().unwrap_or_else(|e| e.into_inner());
                     let (fft, levels) = &mut *sp;
-                    fft.read(s.player.equalizer(), &SPECTRUM_EDGES, levels);
-                    levels.to_vec()
+                    if levels.len() != count {
+                        levels.resize(count, 0.0);
+                    }
+                    fft.read(s.player.equalizer(), &edges, levels);
+                    levels.clone()
                 } else {
-                    vec![0.0; 24]
+                    vec![0.0; if pro.unwrap_or(false) { 60 } else { 30 }]
                 };
                 Ok(json!({ "bars": bars }))
             }
@@ -1427,6 +1471,63 @@ impl MobileEngine {
                 let manifest = OfflineManifest::load_default();
                 to_val(LibraryDto::from(&manifest.library()))
             }
+            Command::ExportTrack { track, folder } => {
+                let (api, _, _, _) = self.require_clients()?;
+                let dl_quality = {
+                    let guard = self.signed_in.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .as_ref()
+                        .and_then(|s| quality_from_str(&s.audio_prefs.download_quality))
+                        .unwrap_or(spclient::AudioQuality::Auto)
+                };
+                let core_track = track.into_track();
+                if local_files::is_local_uri(&core_track.uri) {
+                    return Err("Track is already a local file".into());
+                }
+                let dir = PathBuf::from(folder.trim());
+                if dir.as_os_str().is_empty() {
+                    return Err("Download folder is empty".into());
+                }
+                std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create folder: {e}"))?;
+                let cache = AudioCache::default_dir();
+                let dl_sp = SpClient::new(api).with_quality(dl_quality);
+                let (format, raw) = self.run_async(async {
+                    if let Some(hit) = cache.get_for_download(&core_track.uri, dl_quality) {
+                        Ok(hit)
+                    } else {
+                        dl_sp.fetch_decrypted_ogg(&core_track.uri).await
+                    }
+                })?;
+                let clean = downloads::playable_ogg(&raw);
+                let out_path = downloads::export_file_path(&dir, &core_track, format);
+                downloads::write_export(&out_path, clean).map_err(|e| e.to_string())?;
+                // Also register into local_files so the user can play exported tracks offline immediately.
+                let _ = local_files::scan_and_register(&[dir]);
+                Ok(json!({
+                    "path": out_path.to_string_lossy(),
+                    "file_name": out_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                }))
+            }
+            Command::LocalFiles => {
+                let tracks: Vec<Track> = local_files::all_tracks();
+                self.cache_context("rustify:local", &tracks);
+                let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
+                Ok(json!({ "tracks": dtos }))
+            }
+            Command::ScanLocalFiles { folders } => {
+                let paths: Vec<PathBuf> = folders
+                    .into_iter()
+                    .map(|f| PathBuf::from(f.trim()))
+                    .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                    .collect();
+                if !paths.is_empty() {
+                    let _ = local_files::scan_and_register(&paths);
+                }
+                let tracks: Vec<Track> = local_files::all_tracks();
+                self.cache_context("rustify:local", &tracks);
+                let dtos: Vec<TrackDto> = tracks.iter().map(TrackDto::from).collect();
+                Ok(json!({ "tracks": dtos }))
+            }
             Command::ProxySettings => to_val(ProxyDto::from(&proxy::current())),
             Command::SetProxy { mode, host, port, username, password } => {
                 let settings = ProxySettings {
@@ -1507,10 +1608,43 @@ fn to_val<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
-const SPECTRUM_EDGES: [f32; 25] = [
-    24.0, 32.0, 42.0, 56.0, 74.0, 98.0, 130.0, 172.0, 228.0, 302.0, 400.0, 530.0, 700.0, 930.0,
-    1230.0, 1630.0, 2160.0, 2860.0, 3800.0, 5030.0, 6660.0, 8820.0, 11700.0, 15500.0, 20000.0,
-];
+fn empty_lyrics_dto() -> LyricsDto {
+    LyricsDto {
+        sync_type: "NONE".into(),
+        provider: None,
+        is_rtl: false,
+        has_syllables: false,
+        has_furigana: false,
+        has_roman: false,
+        lines: Vec::new(),
+    }
+}
+
+fn offline_playlist_fallback(uri: &str) -> Option<catalog::PlaylistPage> {
+    let manifest = OfflineManifest::load_default();
+    let canon = downloads::canonical_uri(uri);
+    manifest.playlists.get(&canon).map(|p| p.to_page())
+}
+
+fn offline_album_fallback(uri: &str) -> Option<catalog::AlbumPage> {
+    let manifest = OfflineManifest::load_default();
+    let canon = downloads::canonical_uri(uri);
+    manifest.playlists.get(&canon).map(|p| p.to_album())
+}
+
+/// Exact desktop frequency edge mapping (`crates/rustify/src/equalizer.rs::frequency`):
+/// 5 reactive capsule bars per EQ band (30 in Basic, 60 in Pro).
+fn desktop_spectrum_edges(indices: &[usize], bars: usize) -> Vec<f32> {
+    let freq_at = |x: f32| -> f32 {
+        let i = (x.floor().max(0.0) as usize).min(indices.len() - 2);
+        let a = PRO_FREQ[indices[i]];
+        let b = PRO_FREQ[indices[i + 1]];
+        (a * (b / a).powf(x - i as f32)).clamp(16.0, 22000.0)
+    };
+    (0..=bars)
+        .map(|k| freq_at(k as f32 / 5.0 - 0.5))
+        .collect()
+}
 
 fn build_playback_extras(p: &MobileAudioPrefs, snap: &rustify_player::PlayerState) -> PlaybackExtrasDto {
     let cur_uri = snap.now_playing.as_ref().map(|t| t.uri.as_str()).unwrap_or("");
@@ -1553,13 +1687,13 @@ pub(crate) fn build_mix_transition(preset: &str, bars: u8, fx: &str, loop_style:
         t.bars = bars;
     }
     t.effect = match fx.trim().to_ascii_lowercase().as_str() {
-        "reverb_out_centre" | "reverb out center" => FxStyle::ReverbOutCentre,
-        "reverb_cut_end" | "reverb cut end" => FxStyle::ReverbCutEnd,
+        "reverb_out_centre" | "reverb out center" | "reverb_center" => FxStyle::ReverbOutCentre,
+        "reverb_cut_end" | "reverb cut end" | "reverb_cut" => FxStyle::ReverbCutEnd,
         _ => FxStyle::None,
     };
     t.looping = match loop_style.trim().to_ascii_lowercase().as_str() {
-        "one_beat" | "1 beat loop" => LoopStyle::OneBeat,
-        "two_beat" | "2 beat loop" => LoopStyle::TwoBeat,
+        "one_beat" | "1 beat loop" | "beat1" => LoopStyle::OneBeat,
+        "two_beat" | "2 beat loop" | "beat2" => LoopStyle::TwoBeat,
         _ => LoopStyle::None,
     };
     t

@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -194,7 +193,6 @@ private fun RustifyRoot(
                 .fillMaxSize()
                 .background(Brush.verticalGradient(listOf(theme.bgTop, theme.bgBottom))),
         ) {
-            // Liquid Glass skin blurred album art wallpaper behind the UI
             if (theme.isGlass && !activeArtUrl.isNullOrBlank()) {
                 val blurMod = if (Build.VERSION.SDK_INT >= 31 && !appearance.reduceMotion) {
                     Modifier.fillMaxSize().blur(28.dp).alpha(0.32f)
@@ -209,114 +207,113 @@ private fun RustifyRoot(
                 )
             }
 
-            Scaffold(
-                containerColor = Color.Transparent,
-                snackbarHost = { SnackbarHost(snackbar) },
-                bottomBar = {
-                    val navBrush = if (theme.isLight) {
-                        Brush.verticalGradient(listOf(Color.Transparent, theme.bgBottom.copy(alpha = 0.96f)))
-                    } else {
-                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xE8000000), Color(0xFA000000)))
-                    }
-                    Column(
-                        modifier = Modifier
-                            .background(navBrush)
-                            .navigationBarsPadding(),
-                    ) {
-                        MiniPlayerBar(
-                            playbackFlow = vm.playback,
-                            positionFlow = vm.positionMs,
-                            connectFlow = vm.connect,
-                            onExpand = { vm.setPlayerExpanded(true) },
-                            onOpenDevices = { vm.openSheet(ActiveSheet.Devices) },
-                            onTogglePause = vm::togglePause,
-                            onNext = vm::next,
-                            onPrevious = vm::previous,
-                        )
-                        // Exact 3-tab Android Spotify Bottom Bar (no M3 indicator blob)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(58.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            tabs.forEach { spec ->
-                                val selected = ui.tab == spec.tab && ui.detailStack.isEmpty()
-                                val tint = if (selected) {
-                                    if (theme.isApple) theme.accent else theme.textPrimary
-                                } else {
-                                    theme.textSecondary
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onClick = { vm.selectTab(spec.tab) },
-                                        )
-                                        .padding(vertical = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
-                                        contentDescription = spec.label,
-                                        tint = tint,
-                                        modifier = Modifier.size(25.dp),
-                                    )
-                                    Text(
-                                        text = spec.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = tint,
-                                    )
-                                }
-                            }
+            // Content fills edge-to-edge so scrolled lists glide smoothly BEHIND the translucent bottom fade
+            val bottomClearance = PaddingValues(bottom = if (activeTrackUri != null) 144.dp else 80.dp)
+            val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (ui.detailStack.isNotEmpty()) {
+                    DetailScreen(
+                        ui = ui,
+                        activeTrackUri = activeTrackUri,
+                        formatLabel = formatInfo.first,
+                        sampleRate = formatInfo.second,
+                        vm = vm,
+                        bottomPadding = bottomClearance,
+                    )
+                } else {
+                    tabStateHolder.SaveableStateProvider(ui.tab.name) {
+                        when (ui.tab) {
+                            MainTab.Home -> HomeScreen(
+                                ui = ui,
+                                vm = vm,
+                                bottomPadding = bottomClearance,
+                                onOpenDrawer = openDrawer,
+                            )
+                            MainTab.Search -> SearchScreen(
+                                ui = ui,
+                                activeTrackUri = activeTrackUri,
+                                vm = vm,
+                                bottomPadding = bottomClearance,
+                                onOpenDrawer = openDrawer,
+                            )
+                            MainTab.Library -> LibraryScreen(
+                                ui = ui,
+                                vm = vm,
+                                bottomPadding = bottomClearance,
+                                onOpenDrawer = openDrawer,
+                            )
                         }
                     }
-                },
-            ) { innerPadding ->
-                Box(
+                }
+            }
+
+            // Translucent Spotify bottom fade + Floating Mini Player + 3-tab Bottom Navigation
+            val navBrush = if (theme.isLight) {
+                Brush.verticalGradient(listOf(Color.Transparent, theme.bgBottom.copy(alpha = 0.92f), theme.bgBottom))
+            } else {
+                Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000), Color(0xF5000000)))
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(navBrush)
+                    .navigationBarsPadding(),
+            ) {
+                SnackbarHost(
+                    hostState = snackbar,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                MiniPlayerBar(
+                    playbackFlow = vm.playback,
+                    positionFlow = vm.positionMs,
+                    connectFlow = vm.connect,
+                    likedTracks = ui.likedTracks,
+                    onExpand = { vm.setPlayerExpanded(true) },
+                    onOpenDevices = { vm.openSheet(ActiveSheet.Devices) },
+                    onToggleLike = vm::toggleLikeCurrent,
+                    onTogglePause = vm::togglePause,
+                    onNext = vm::next,
+                    onPrevious = vm::previous,
+                )
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(top = innerPadding.calculateTopPadding()),
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
-                    if (ui.detailStack.isNotEmpty()) {
-                        DetailScreen(
-                            ui = ui,
-                            activeTrackUri = activeTrackUri,
-                            formatLabel = formatInfo.first,
-                            sampleRate = formatInfo.second,
-                            vm = vm,
-                            bottomPadding = innerPadding,
-                        )
-                    } else {
-                        tabStateHolder.SaveableStateProvider(ui.tab.name) {
-                            when (ui.tab) {
-                                MainTab.Home -> HomeScreen(
-                                    ui = ui,
-                                    vm = vm,
-                                    bottomPadding = innerPadding,
-                                    onOpenDrawer = openDrawer,
+                    tabs.forEach { spec ->
+                        val selected = ui.tab == spec.tab && ui.detailStack.isEmpty()
+                        val tint = if (selected) {
+                            if (theme.isApple) theme.accent else theme.textPrimary
+                        } else {
+                            theme.textSecondary
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { vm.selectTab(spec.tab) },
                                 )
-                                MainTab.Search -> SearchScreen(
-                                    ui = ui,
-                                    activeTrackUri = activeTrackUri,
-                                    vm = vm,
-                                    bottomPadding = innerPadding,
-                                    onOpenDrawer = openDrawer,
-                                )
-                                MainTab.Library -> LibraryScreen(
-                                    ui = ui,
-                                    vm = vm,
-                                    bottomPadding = innerPadding,
-                                    onOpenDrawer = openDrawer,
-                                )
-                            }
+                                .padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                contentDescription = spec.label,
+                                tint = tint,
+                                modifier = Modifier.size(25.dp),
+                            )
+                            Text(
+                                text = spec.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = tint,
+                            )
                         }
                     }
                 }
@@ -330,7 +327,6 @@ private fun RustifyRoot(
                 FullPlayerOverlay(ui = ui, vm = vm)
             }
 
-            // Desktop-parity Snow overlay (non-interactive, skipped when Reduce motion is on)
             if (appearance.snow && !appearance.reduceMotion) {
                 SnowOverlay()
             }

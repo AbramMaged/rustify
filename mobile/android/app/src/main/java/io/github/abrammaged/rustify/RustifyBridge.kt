@@ -296,8 +296,8 @@ object RustifyBridge {
     suspend fun clearQueue(): Result<PlayerSnapshot> =
         invoke("clear_queue").map(PlayerSnapshot::fromJson)
 
-    suspend fun loadEqSpectrum(): Result<List<Float>> =
-        invoke("eq_spectrum").map { o ->
+    suspend fun loadEqSpectrum(pro: Boolean): Result<List<Float>> =
+        invoke("eq_spectrum") { put("pro", pro) }.map { o ->
             val arr = o.optJSONArray("bars") ?: JSONArray()
             (0 until arr.length()).map { arr.optDouble(it, 0.0).toFloat() }
         }
@@ -390,6 +390,24 @@ object RustifyBridge {
         invoke("downloaded_library").map { data ->
             val arr = data.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { LibraryItem.fromJson(arr.getJSONObject(it)) }
+        }
+
+    suspend fun exportTrack(track: Track, folder: String): Result<String> =
+        invoke("export_track") {
+            put("track", track.toJson())
+            put("folder", folder)
+        }.map { it.optString("file_name").ifBlank { it.optString("path") } }
+
+    suspend fun loadLocalFiles(): Result<List<Track>> =
+        invoke("local_files").map { data ->
+            Track.listFromJson(data.optJSONArray("tracks"))
+        }
+
+    suspend fun scanLocalFiles(folders: List<String>): Result<List<Track>> =
+        invoke("scan_local_files") {
+            put("folders", JSONArray(folders))
+        }.map { data ->
+            Track.listFromJson(data.optJSONArray("tracks"))
         }
 
     suspend fun loadProxySettings(): Result<ProxyConfig> =

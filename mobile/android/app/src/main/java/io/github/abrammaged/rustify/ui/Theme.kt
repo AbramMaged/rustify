@@ -272,8 +272,8 @@ fun RustifyTheme(
     val resolved = remember(appearance, colorTheme) {
         resolveRustifyTheme(appearance, colorTheme)
     }
-    val typography = remember(appearance.density) {
-        buildTypography(appearance.density.scale)
+    val typography = remember(appearance.density, appearance.uiScale) {
+        buildTypography((appearance.density.scale * appearance.uiScale).coerceIn(0.70f, 1.35f))
     }
     val scheme = remember(resolved) {
         if (resolved.isLight) {

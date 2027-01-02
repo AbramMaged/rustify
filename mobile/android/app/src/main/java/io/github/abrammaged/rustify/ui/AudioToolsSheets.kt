@@ -35,14 +35,19 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,8 +57,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -68,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -79,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,9 +96,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Interactive Equalizer bottom sheet matching desktop Rustify's EQ card:
- * Basic (6-band) / Pro (12-band), draggable Bezier curve, live 24-bar FFT Spectrum overlay,
- * 22 presets, Auto preamp + Limiter indicator, and 8 sound effects.
+ * 1:1 Desktop Rustify Equalizer sheet:
+ * - Header: Equalizer + Selected output | Basic / Pro + toggle
+ * - Row 2: Compact Preset dropdown (all 22 presets) + Reset pill
+ * - Graph: +6 / 0 / -6 dB left axis, vertical gridlines, live 60/30-bar reactive FFT capsule
+ *   spectrum behind flat-edged smooth curve with solid white nodes (double-tap band to reset)
+ * - Footer: Response / Spectrum toggle, Auto preamp + Limiter on, Effect dropdown + hint
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,29 +111,57 @@ fun EqualizerSheet(
     onDismiss: () -> Unit,
 ) {
     val theme = LocalRustifyTheme.current
+    val player by vm.playback.collectAsState()
     val audio = ui.audioSettings
     val spectrum by vm.eqSpectrum.collectAsState()
     var showSpectrum by remember { mutableStateOf(true) }
+    var presetMenuOpen by remember { mutableStateOf(false) }
+    var effectMenuOpen by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = theme.bgTop,
-        contentColor = theme.textPrimary,
+        containerColor = Color(0xFF23222B),
+        contentColor = Color.White,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Top bar: Equalizer + Selected output | Basic/Pro + Switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Equalizer", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        "Equalizer",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Icon(
+                        Icons.Rounded.Devices,
+                        contentDescription = null,
+                        tint = Color(0x99FFFFFF),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        "Selected output",
+                        fontSize = 12.sp,
+                        color = Color(0x99FFFFFF),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -139,64 +175,107 @@ fun EqualizerSheet(
                         checked = audio.eqEnabled,
                         onCheckedChange = { vm.updateEqualizer(enabled = it) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = theme.ink,
+                            checkedThumbColor = Color.White,
                             checkedTrackColor = theme.accent,
+                            uncheckedThumbColor = Color(0xCCFFFFFF),
+                            uncheckedTrackColor = Color(0xFF3A3846),
                         ),
                     )
                 }
             }
 
+            // Row 2: Compact Preset Dropdown + Reset pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    "Preset · ${audio.eqPreset}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = theme.textSecondary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SegmentedPills(
-                        options = listOf("curve" to "Response", "spectrum" to "Spectrum"),
-                        selectedKey = if (showSpectrum) "spectrum" else "curve",
-                        onSelect = { showSpectrum = it == "spectrum" },
-                    )
-                    SpotifyPill(
-                        label = "Reset",
-                        selected = false,
-                        onClick = {
+                Box {
+                    Surface(
+                        color = Color(0xFF2E2C38),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0x1CFFFFFF)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { presetMenuOpen = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                audio.eqPreset,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Icon(
+                                Icons.Rounded.UnfoldMore,
+                                contentDescription = "Choose preset",
+                                tint = Color(0xAAFFFFFF),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = presetMenuOpen,
+                        onDismissRequest = { presetMenuOpen = false },
+                        containerColor = Color(0xFF2A2835),
+                    ) {
+                        EqConstants.PRESETS.forEach { (name, basic6) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        name,
+                                        color = if (audio.eqPreset == name) theme.accent else Color.White,
+                                        fontWeight = if (audio.eqPreset == name) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    presetMenuOpen = false
+                                    vm.updateEqualizer(
+                                        enabled = true,
+                                        gains = EqConstants.expandBasicTo12(basic6),
+                                        preset = name,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = Color(0xFF33313E),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .pressScale(0.95f)
+                        .clip(CircleShape)
+                        .clickable {
                             vm.updateEqualizer(
                                 gains = List(12) { 0f },
                                 preset = "Flat",
                                 effect = "none",
                             )
                         },
+                ) {
+                    Text(
+                        "Reset",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(EqConstants.PRESETS, key = { it.first }) { (name, basic6) ->
-                    SpotifyPill(
-                        label = name,
-                        selected = audio.eqPreset == name,
-                        onClick = {
-                            vm.updateEqualizer(
-                                enabled = true,
-                                gains = EqConstants.expandBasicTo12(basic6),
-                                preset = name,
-                            )
-                        },
-                    )
-                }
-            }
-
-            InteractiveEqCurve(
+            // Desktop-exact EQ Graph with left dB/Hz axis, vertical gridlines, and live 60/30-bar spectrum
+            DesktopEqGraph(
                 gains12 = audio.eqGains,
                 pro = audio.eqPro,
                 enabled = audio.eqEnabled,
-                spectrum = if (showSpectrum) spectrum else emptyList(),
+                accent = theme.accent,
+                spectrum = if (showSpectrum && player.isPlaying) spectrum else emptyList(),
                 onChange = { next12, persist ->
                     vm.updateEqualizer(
                         enabled = true,
@@ -207,7 +286,40 @@ fun EqualizerSheet(
                 },
             )
 
-            ThemeCard {
+            // Hint + Response / Spectrum pill toggles (matching desktop bottom-right pills)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (showSpectrum && !player.isPlaying) {
+                        "Play on Rustify to see the spectrum"
+                    } else {
+                        "${if (audio.eqPro) 12 else 6} bands · Drag · Double-tap to reset"
+                    },
+                    fontSize = 11.5.sp,
+                    color = Color(0x99FFFFFF),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EqModeChip(
+                        label = "Response",
+                        active = !showSpectrum,
+                        onClick = { showSpectrum = false },
+                    )
+                    EqModeChip(
+                        label = "Spectrum",
+                        active = showSpectrum,
+                        onClick = { showSpectrum = true },
+                    )
+                }
+            }
+
+            // Auto preamp + Limiter row (matching desktop Screenshot)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -221,38 +333,98 @@ fun EqualizerSheet(
                             checked = audio.eqAutoPreamp,
                             onCheckedChange = { vm.updateEqualizer(autoPreamp = it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = theme.ink,
+                                checkedThumbColor = Color.White,
                                 checkedTrackColor = theme.accent,
+                                uncheckedThumbColor = Color(0xCCFFFFFF),
+                                uncheckedTrackColor = Color(0xFF3A3846),
                             ),
                         )
                         Text(
-                            "Auto preamp  ${"%.1f".format(audio.eqPreampDb)} dB",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = theme.textPrimary,
+                            "Auto preamp",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            "${if (abs(audio.eqPreampDb) < 0.05f) "0" else "%.1f".format(audio.eqPreampDb)} dB",
+                            fontSize = 13.sp,
+                            color = Color(0x99FFFFFF),
                         )
                     }
-                    Text("Limiter on", style = MaterialTheme.typography.labelMedium, color = theme.accent)
+                    Text("Limiter on", fontSize = 12.sp, color = Color(0x99FFFFFF))
                 }
                 if (!audio.eqAutoPreamp) {
-                    Slider(
+                    SpotifySeekBar(
                         value = audio.eqPreampDb,
+                        valueRange = -18f..6f,
                         onValueChange = { vm.updateEqualizer(preampDb = it, persist = false) },
                         onValueChangeFinished = { vm.updateEqualizer(persist = true) },
-                        valueRange = -18f..6f,
-                        colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = theme.accent),
+                        activeColor = theme.accent,
+                        inactiveColor = Color(0x33FFFFFF),
                     )
                 }
             }
 
-            Text("Sound Effect", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(EqConstants.EFFECTS, key = { it.first }) { (key, label) ->
-                    SpotifyPill(
-                        label = label,
-                        selected = audio.eqEffect == key,
-                        onClick = { vm.updateEqualizer(enabled = true, effect = key) },
-                    )
+            // Effect dropdown row (matching desktop Screenshot)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Effect", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                val effectLabel = EqConstants.EFFECTS.firstOrNull { it.first == audio.eqEffect }?.second ?: "None"
+                Box {
+                    Surface(
+                        color = Color(0xFF2E2C38),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0x1CFFFFFF)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { effectMenuOpen = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(effectLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Icon(
+                                Icons.Rounded.UnfoldMore,
+                                contentDescription = "Choose sound effect",
+                                tint = Color(0xAAFFFFFF),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = effectMenuOpen,
+                        onDismissRequest = { effectMenuOpen = false },
+                        containerColor = Color(0xFF2A2835),
+                    ) {
+                        EqConstants.EFFECTS.forEach { (key, label) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        label,
+                                        color = if (audio.eqEffect == key) theme.accent else Color.White,
+                                        fontWeight = if (audio.eqEffect == key) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    effectMenuOpen = false
+                                    vm.updateEqualizer(enabled = true, effect = key)
+                                },
+                            )
+                        }
+                    }
                 }
+                Text(
+                    "Optional sound effect",
+                    fontSize = 12.sp,
+                    color = Color(0x88FFFFFF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -260,14 +432,38 @@ fun EqualizerSheet(
 }
 
 @Composable
-private fun InteractiveEqCurve(
+private fun EqModeChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (active) Color(0xFFE7E2F7) else Color(0xFF33313E),
+        shape = CircleShape,
+        modifier = Modifier
+            .pressScale(0.95f)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color(0xFF1A1822) else Color(0xCCFFFFFF),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun DesktopEqGraph(
     gains12: List<Float>,
     pro: Boolean,
     enabled: Boolean,
+    accent: Color,
     spectrum: List<Float>,
     onChange: (List<Float>, Boolean) -> Unit,
 ) {
-    val theme = LocalRustifyTheme.current
     val indices = if (pro) (0 until 12).toList() else EqConstants.BASIC_INDICES
     val labels = if (pro) {
         listOf("30", "60", "95", "150", "250", "400", "630", "1k", "2.4k", "4.8k", "8k", "15k")
@@ -275,178 +471,239 @@ private fun InteractiveEqCurve(
         listOf("60", "150", "400", "1k", "2.4k", "15k")
     }
     var activeBand by remember { mutableIntStateOf(-1) }
+    val axisW = 24.dp
+
+    fun bandIndexAt(x: Float, width: Float): Int {
+        val step = width / indices.size.toFloat()
+        return ((x / step - 0.5f).roundToInt()).coerceIn(0, indices.lastIndex)
+    }
 
     fun updateAt(offset: Offset, width: Float, height: Float, persist: Boolean) {
         if (width <= 1f || height <= 1f) return
-        val padX = 24f
-        val usableW = (width - padX * 2f).coerceAtLeast(1f)
-        val step = if (indices.size > 1) usableW / (indices.size - 1) else usableW
-        val localIdx = if (activeBand in indices.indices) {
-            activeBand
-        } else {
-            ((offset.x - padX) / step).roundToInt().coerceIn(0, indices.lastIndex).also {
-                activeBand = it
-            }
-        }
-        val frac = (offset.y / height).coerceIn(0f, 1f)
+        val localIdx = if (activeBand in indices.indices) activeBand else bandIndexAt(offset.x, width).also { activeBand = it }
+        val padY = 10f
+        val usableH = (height - padY * 2f).coerceAtLeast(1f)
+        val frac = ((offset.y - padY) / usableH).coerceIn(0f, 1f)
         val db = ((0.5f - frac) * 2f * EqConstants.MAX_DB).coerceIn(-EqConstants.MAX_DB, EqConstants.MAX_DB)
         val next = gains12.toMutableList()
         next[indices[localIdx]] = (db * 2f).roundToInt() / 2f
         onChange(next, persist)
     }
 
-    ThemeCard {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            indices.forEach { bandIdx ->
-                val v = gains12.getOrElse(bandIdx) { 0f }
-                val txt = when {
-                    abs(v) < 0.25f -> "0"
-                    v > 0f -> "+${v.roundToInt()}"
-                    else -> "${v.roundToInt()}"
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Top dB readout row
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("dB", fontSize = 10.sp, color = Color(0x88FFFFFF), modifier = Modifier.width(axisW))
+            Row(modifier = Modifier.weight(1f)) {
+                indices.forEach { bandIdx ->
+                    val v = gains12.getOrElse(bandIdx) { 0f }
+                    val txt = when {
+                        abs(v) < 0.25f -> "0"
+                        v > 0f -> "+${v.roundToInt()}"
+                        else -> "${v.roundToInt()}"
+                    }
+                    Text(
+                        text = txt,
+                        fontSize = if (pro) 9.5.sp else 11.5.sp,
+                        fontWeight = if (abs(v) >= 0.5f) FontWeight.Bold else FontWeight.Medium,
+                        color = if (abs(v) >= 0.5f) Color.White else Color(0xAAFFFFFF),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Text(
-                    text = txt,
-                    fontSize = if (pro) 9.sp else 11.sp,
-                    fontWeight = if (abs(v) >= 0.5f) FontWeight.Bold else FontWeight.Normal,
-                    color = if (abs(v) >= 0.5f) theme.accent else theme.textSecondary,
-                )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(170.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0x22000000))
-                .pointerInput(indices, gains12) {
-                    detectTapGestures { offset ->
-                        activeBand = -1
-                        updateAt(offset, size.width.toFloat(), size.height.toFloat(), persist = true)
-                        activeBand = -1
-                    }
-                }
-                .pointerInput(indices, gains12) {
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            activeBand = -1
-                            updateAt(offset, size.width.toFloat(), size.height.toFloat(), persist = false)
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            updateAt(change.position, size.width.toFloat(), size.height.toFloat(), persist = false)
-                        },
-                        onDragEnd = {
-                            activeBand = -1
-                            onChange(gains12, true)
-                        },
-                        onDragCancel = { activeBand = -1 },
-                    )
-                },
-        ) {
-            val w = size.width
-            val h = size.height
-            val padX = 24f
-            val usableW = (w - padX * 2f).coerceAtLeast(1f)
-            val midY = h / 2f
 
-            // Horizontal dB guide lines (+6, +3, 0, -3, -6)
-            for (step in 1..3) {
-                val y = h * (step / 4f)
-                drawLine(
-                    color = Color.White.copy(alpha = if (step == 2) 0.22f else 0.08f),
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = if (step == 2) 1.5f else 1f,
-                )
+        // Left +6/0/-6 axis + interactive Canvas
+        Row(modifier = Modifier.fillMaxWidth().height(168.dp)) {
+            Column(
+                modifier = Modifier.width(axisW).fillMaxHeight().padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("+6", fontSize = 10.sp, color = Color(0x88FFFFFF))
+                Text("0", fontSize = 10.sp, color = Color(0x88FFFFFF))
+                Text("-6", fontSize = 10.sp, color = Color(0x88FFFFFF))
             }
 
-            // Live 24-bar FFT spectrum behind the curve
-            if (spectrum.isNotEmpty()) {
-                val barW = (w / spectrum.size) * 0.65f
-                val gap = w / spectrum.size
-                spectrum.forEachIndexed { idx, level ->
-                    val clamped = level.coerceIn(0f, 1f)
-                    val barH = clamped * h * 0.88f
-                    if (barH > 1f) {
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(indices, gains12) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                activeBand = -1
+                                updateAt(offset, size.width.toFloat(), size.height.toFloat(), persist = true)
+                                activeBand = -1
+                            },
+                            onDoubleTap = { offset ->
+                                val idx = bandIndexAt(offset.x, size.width.toFloat())
+                                val next = gains12.toMutableList()
+                                next[indices[idx]] = 0f
+                                onChange(next, true)
+                            },
+                        )
+                    }
+                    .pointerInput(indices, gains12) {
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                activeBand = -1
+                                updateAt(offset, size.width.toFloat(), size.height.toFloat(), persist = false)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                updateAt(change.position, size.width.toFloat(), size.height.toFloat(), persist = false)
+                            },
+                            onDragEnd = {
+                                activeBand = -1
+                                onChange(gains12, true)
+                            },
+                            onDragCancel = { activeBand = -1 },
+                        )
+                    },
+            ) {
+                val w = size.width
+                val h = size.height
+                val padY = 10f
+                val usableH = (h - padY * 2f).coerceAtLeast(1f)
+                val midY = h / 2f
+                val stepX = w / indices.size.toFloat()
+
+                // Horizontal gridlines matching desktop (`equalizer.rs::grid`: -6, -3, 0, +3, +6)
+                for (i in -2..2) {
+                    val y = midY - (i / 2f) * (usableH * 0.5f)
+                    val alpha = when (i) {
+                        -2 -> 0.22f
+                        0 -> 0.16f
+                        else -> 0.06f
+                    }
+                    drawLine(
+                        color = Color.White.copy(alpha = alpha),
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1f,
+                    )
+                }
+
+                // Vertical faint band gridlines
+                indices.indices.forEach { i ->
+                    val x = (i + 0.5f) * stepX
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.055f),
+                        start = Offset(x, padY),
+                        end = Offset(x, h - padY),
+                        strokeWidth = 1f,
+                    )
+                }
+
+                // Exact desktop live capsule spectrum bars behind the curve (`equalizer.rs::live_bars`)
+                if (spectrum.isNotEmpty()) {
+                    val pitch = w / spectrum.size.toFloat()
+                    val barW = (pitch * 0.62f).coerceAtMost(10.dp.toPx())
+                    val floor = h - padY
+                    val range = usableH
+                    spectrum.forEachIndexed { i, rawLevel ->
+                        val level = rawLevel.coerceIn(0f, 1f)
+                        val barH = (level * range).coerceAtLeast(2f)
+                        val cx = (i + 0.5f) * pitch
                         drawRoundRect(
-                            color = theme.accent.copy(alpha = 0.26f),
-                            topLeft = Offset(idx * gap + (gap - barW) / 2f, h - barH),
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.05f + 0.22f * level),
+                                    Color.White.copy(alpha = 0.035f),
+                                ),
+                                startY = floor - barH,
+                                endY = floor,
+                            ),
+                            topLeft = Offset(cx - barW * 0.5f, floor - barH),
                             size = Size(barW, barH),
-                            cornerRadius = CornerRadius(4f, 4f),
+                            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+                        )
+                    }
+                }
+
+                // Band node coordinates
+                val pts = indices.mapIndexed { i, bandIdx ->
+                    val x = (i + 0.5f) * stepX
+                    val db = gains12.getOrElse(bandIdx) { 0f }.coerceIn(-EqConstants.MAX_DB, EqConstants.MAX_DB)
+                    val y = midY - (db / EqConstants.MAX_DB) * (usableH * 0.5f)
+                    Offset(x, y)
+                }
+
+                if (pts.size >= 2) {
+                    val strokePath = Path().apply {
+                        // Flat horizontal lead-in from left edge to first band (matches desktop screenshot)
+                        moveTo(0f, pts.first().y)
+                        lineTo(pts.first().x, pts.first().y)
+                        for (i in 0 until pts.lastIndex) {
+                            val p0 = pts[i]
+                            val p1 = pts[i + 1]
+                            val cx = (p0.x + p1.x) * 0.5f
+                            cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                        }
+                        // Flat horizontal lead-out from last band to right edge
+                        lineTo(w, pts.last().y)
+                    }
+                    val fillPath = Path().apply {
+                        addPath(strokePath)
+                        lineTo(w, h - padY)
+                        lineTo(0f, h - padY)
+                        close()
+                    }
+                    val curveColor = if (enabled) accent else Color(0xFF8A8796)
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(curveColor.copy(alpha = 0.34f), curveColor.copy(alpha = 0.05f)),
+                            startY = padY,
+                            endY = h - padY,
+                        ),
+                    )
+                    drawPath(
+                        path = strokePath,
+                        color = curveColor,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                    )
+
+                    val nodeR = if (pro) 5.5.dp.toPx() else 6.5.dp.toPx()
+                    pts.forEachIndexed { i, pt ->
+                        if (i == activeBand) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.25f),
+                                radius = nodeR * 1.75f,
+                                center = pt,
+                            )
+                        }
+                        drawCircle(
+                            color = if (enabled) Color.White else Color(0xFFB5B2C2),
+                            radius = nodeR,
+                            center = pt,
                         )
                     }
                 }
             }
-
-            // Compute band control points
-            val pts = indices.mapIndexed { i, bandIdx ->
-                val x = if (indices.size > 1) padX + usableW * (i.toFloat() / (indices.size - 1)) else w / 2f
-                val db = gains12.getOrElse(bandIdx) { 0f }.coerceIn(-EqConstants.MAX_DB, EqConstants.MAX_DB)
-                val y = midY - (db / EqConstants.MAX_DB) * (h * 0.44f)
-                Offset(x, y)
-            }
-
-            if (pts.size >= 2) {
-                val strokePath = Path().apply {
-                    moveTo(pts.first().x, pts.first().y)
-                    for (i in 0 until pts.lastIndex) {
-                        val p0 = pts[i]
-                        val p1 = pts[i + 1]
-                        val cx = (p0.x + p1.x) / 2f
-                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
-                    }
-                }
-                val fillPath = Path().apply {
-                    addPath(strokePath)
-                    lineTo(pts.last().x, h)
-                    lineTo(pts.first().x, h)
-                    close()
-                }
-                val curveColor = if (enabled) theme.accent else theme.textSecondary
-                drawPath(
-                    path = fillPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(curveColor.copy(alpha = 0.32f), Color.Transparent),
-                    ),
-                )
-                drawPath(
-                    path = strokePath,
-                    color = curveColor,
-                    style = Stroke(width = 4.5f, cap = StrokeCap.Round),
-                )
-                pts.forEachIndexed { i, pt ->
-                    drawCircle(
-                        color = if (i == activeBand) Color.White else curveColor,
-                        radius = if (pro) 9f else 11f,
-                        center = pt,
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = if (pro) 5f else 6f,
-                        center = pt,
-                    )
-                }
-            }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            labels.forEach { hz ->
-                Text(hz, fontSize = if (pro) 9.sp else 11.sp, color = theme.textSecondary)
+
+        // Bottom Hz axis row
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Hz", fontSize = 10.sp, color = Color(0x88FFFFFF), modifier = Modifier.width(axisW))
+            Row(modifier = Modifier.weight(1f)) {
+                labels.forEach { hz ->
+                    Text(
+                        text = hz,
+                        fontSize = if (pro) 9.sp else 11.sp,
+                        color = Color(0x99FFFFFF),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Transpose (with 1-octave Piano Keyboard & Camelot key badge), Tempo (BPM / % + Vinyl),
- * A-B Repeat, and Podcast Speed sheet matching desktop Rustify Screenshots 1 & 4.
+ * 1:1 Desktop Piano Key / Scale Transpose popup + Tempo / Vinyl + A-B Repeat + Podcast Speed sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -475,8 +732,8 @@ fun TransposeTempoSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = theme.bgTop,
-        contentColor = theme.textPrimary,
+        containerColor = Color(0xFF23222B),
+        contentColor = Color.White,
     ) {
         Column(
             modifier = Modifier
@@ -487,7 +744,7 @@ fun TransposeTempoSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (isEpisode) {
-                Text("Podcast Speed", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
+                Text("Podcast Speed", style = MaterialTheme.typography.titleLarge, color = Color.White)
                 ThemeCard {
                     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -501,103 +758,147 @@ fun TransposeTempoSheet(
                     }
                 }
             } else {
-                // Transpose Piano card (desktop Screenshot 4)
-                ThemeCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column {
-                            Text(keyTitle, style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
-                            Text(
-                                when {
-                                    activeSemitones == 0 -> "As recorded"
-                                    activeSemitones > 0 -> "+$activeSemitones semitones"
-                                    else -> "$activeSemitones semitones"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = theme.textSecondary,
-                            )
-                        }
-                        if (camelot.isNotEmpty()) {
-                            Surface(
-                                color = theme.accent,
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
+                // Exact desktop Piano Key / Scale card (matching user's `A minor · 8A` screenshot!)
+                Surface(
+                    color = Color(0xFF34323F),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column {
                                 Text(
-                                    camelot,
-                                    fontSize = 13.sp,
+                                    keyTitle,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = theme.ink,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    color = Color.White,
+                                )
+                                Text(
+                                    when {
+                                        activeSemitones == 0 -> "As recorded"
+                                        activeSemitones > 0 -> "+$activeSemitones semitones"
+                                        else -> "$activeSemitones semitones"
+                                    },
+                                    fontSize = 13.5.sp,
+                                    color = Color(0x99FFFFFF),
                                 )
                             }
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    OneOctavePiano(
-                        activePitchClass = activePitchClass,
-                        accent = theme.accent,
-                        onSelectPitchClass = { targetPc ->
-                            val delta = KeyTheory.shortestDelta(basePitchClass, targetPc)
-                            if (transposeForAll) {
-                                vm.setTranspose(all = delta)
-                            } else {
-                                vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = delta)
+                            if (camelot.isNotEmpty()) {
+                                Surface(
+                                    color = theme.accent,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        camelot,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = theme.ink,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
-                        },
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        SpotifyPill(
-                            label = "Auto",
-                            selected = activeSemitones == 0,
-                            onClick = {
-                                if (transposeForAll) vm.setTranspose(all = 0)
-                                else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = 0)
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+
+                        DesktopSplitOctavePiano(
+                            activePitchClass = activePitchClass,
+                            accent = theme.accent,
+                            onSelectPitchClass = { targetPc ->
+                                val delta = KeyTheory.shortestDelta(basePitchClass, targetPc)
+                                if (transposeForAll) {
+                                    vm.setTranspose(all = delta)
+                                } else {
+                                    vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = delta)
+                                }
                             },
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    val next = (activeSemitones - 1).coerceAtLeast(-12)
-                                    if (transposeForAll) vm.setTranspose(all = next)
-                                    else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = next)
-                                },
+
+                        Spacer(Modifier.height(16.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Surface(
+                                color = if (activeSemitones == 0) Color(0xFFEAE5F7) else Color(0xFF474456),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .pressScale(0.95f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (transposeForAll) vm.setTranspose(all = 0)
+                                        else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = 0)
+                                    },
                             ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = "Down semitone", tint = theme.textPrimary)
+                                Text(
+                                    "Auto",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (activeSemitones == 0) Color(0xFF181620) else Color.White,
+                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                                )
                             }
-                            Text(
-                                text = if (activeSemitones > 0) "+$activeSemitones" else "$activeSemitones",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = theme.textPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            )
-                            IconButton(
-                                onClick = {
-                                    val next = (activeSemitones + 1).coerceAtMost(12)
-                                    if (transposeForAll) vm.setTranspose(all = next)
-                                    else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = next)
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Up semitone", tint = theme.textPrimary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val next = (activeSemitones - 1).coerceAtLeast(-12)
+                                        if (transposeForAll) vm.setTranspose(all = next)
+                                        else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = next)
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Down semitone", tint = Color(0xCCFFFFFF))
+                                }
+                                Text(
+                                    text = if (activeSemitones > 0) "+$activeSemitones" else "$activeSemitones",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val next = (activeSemitones + 1).coerceAtMost(12)
+                                        if (transposeForAll) vm.setTranspose(all = next)
+                                        else vm.setTranspose(all = extras.transposeAll, trackUri = track?.uri, songSemitones = next)
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Up semitone", tint = Color(0xCCFFFFFF))
+                                }
                             }
                         }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { transposeForAll = !transposeForAll },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("For all songs", fontSize = 15.sp, color = Color(0xE6FFFFFF))
+                            Switch(
+                                checked = transposeForAll,
+                                onCheckedChange = { transposeForAll = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.accent,
+                                    uncheckedThumbColor = Color(0xFF8C899A),
+                                    uncheckedTrackColor = Color(0xFF474556),
+                                ),
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    SettingToggleRow(
-                        title = "For all songs",
-                        checked = transposeForAll,
-                        onCheckedChange = { transposeForAll = it },
-                    )
                 }
 
-                // Tempo & Vinyl card (desktop Screenshot 1)
+                // Tempo & Vinyl card
                 ThemeCard {
                     val baseBpm = tempo?.bpm?.takeIf { it > 0f } ?: 120f
                     val currentPace = if (tempoForAll) extras.paceAll else extras.paceSong
@@ -609,7 +910,7 @@ fun TransposeTempoSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column {
-                            Text("Tempo", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                            Text("Tempo", style = MaterialTheme.typography.titleMedium, color = Color.White)
                             Text(
                                 if (extras.paceUnit == "bpm") "$displayBpm BPM" else "${(currentPace * 100).roundToInt()}%",
                                 style = MaterialTheme.typography.labelMedium,
@@ -633,15 +934,17 @@ fun TransposeTempoSheet(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Slider(
+                    SpotifySeekBar(
                         value = currentPace.coerceIn(0.5f, 2.0f),
+                        valueRange = 0.5f..2.0f,
                         onValueChange = { v ->
                             val snapped = (v * 20f).roundToInt() / 20f
                             if (tempoForAll) vm.setTempo(all = snapped, clearAllBpm = true)
                             else vm.setTempo(trackUri = track?.uri, songPace = snapped)
                         },
-                        valueRange = 0.5f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = theme.accent),
+                        onValueChangeFinished = {},
+                        activeColor = theme.accent,
+                        inactiveColor = Color(0x33FFFFFF),
                     )
                     SettingToggleRow(
                         title = "For all songs",
@@ -659,7 +962,7 @@ fun TransposeTempoSheet(
 
             // A-B Repeat card
             ThemeCard {
-                Text("A–B Repeat", style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                Text("A–B Repeat", style = MaterialTheme.typography.titleMedium, color = Color.White)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -689,67 +992,84 @@ fun TransposeTempoSheet(
     }
 }
 
+/**
+ * Exact 1:1 desktop split-group 1-octave Piano keyboard (`C-D-E` + split gap + `F-G-A-B`),
+ * rounded keys on all 4 corners, elevated black keys, active highlight + bottom dot.
+ */
 @Composable
-private fun OneOctavePiano(
+private fun DesktopSplitOctavePiano(
     activePitchClass: Int,
     accent: Color,
     onSelectPitchClass: (Int) -> Unit,
 ) {
-    // 7 white keys: C(0), D(2), E(4), F(5), G(7), A(9), B(11)
-    val whitePcs = listOf(0, 2, 4, 5, 7, 9, 11)
-    // 5 black keys placed between white key boundaries (fractions of 7 white keys)
-    val blackKeys = listOf(
-        1 to 0.72f, // C#
-        3 to 1.78f, // D#
-        6 to 3.72f, // F#
-        8 to 4.75f, // G#
-        10 to 5.78f, // A#
-    )
+    val leftGroup = listOf(0, 2, 4) // C, D, E
+    val rightGroup = listOf(5, 7, 9, 11) // F, G, A, B
+    val keyGap = 2.dp
+    val groupGap = 6.dp
+    val activeFill = Color(0xFFF3B7B2).let { soft ->
+        // Blend softly with theme accent so it always harmonizes with the chosen color theme
+        androidx.compose.ui.graphics.lerp(soft, accent, 0.55f)
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(112.dp),
+            .height(126.dp),
     ) {
-        val keyW = maxWidth / 7f
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            whitePcs.forEach { pc ->
-                val active = activePitchClass == pc
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp, topStart = 4.dp, topEnd = 4.dp))
-                        .background(if (active) accent.copy(alpha = 0.85f) else Color(0xFFF2EFF6))
-                        .clickable { onSelectPitchClass(pc) }
-                        .padding(bottom = 10.dp),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    if (active) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF141418)),
-                        )
-                    }
+        val totalGaps = keyGap * 5 + groupGap
+        val whiteW = (maxWidth - totalGaps) / 7f
+        val blackW = whiteW * 0.64f
+        val blackH = 74.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Left group: C, D, E
+            Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                leftGroup.forEach { pc ->
+                    WhitePianoKey(
+                        width = whiteW,
+                        active = activePitchClass == pc,
+                        activeFill = activeFill,
+                        onClick = { onSelectPitchClass(pc) },
+                    )
+                }
+            }
+            Spacer(Modifier.width(groupGap))
+            // Right group: F, G, A, B
+            Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                rightGroup.forEach { pc ->
+                    WhitePianoKey(
+                        width = whiteW,
+                        active = activePitchClass == pc,
+                        activeFill = activeFill,
+                        onClick = { onSelectPitchClass(pc) },
+                    )
                 }
             }
         }
-        blackKeys.forEach { (pc, posSlot) ->
+
+        // 5 black keys centered over boundaries within each group
+        val blackOffsets = listOf(
+            1 to (whiteW + keyGap * 0.5f - blackW * 0.5f),
+            3 to (whiteW * 2f + keyGap * 1.5f - blackW * 0.5f),
+            6 to (whiteW * 3f + keyGap * 2f + groupGap + whiteW + keyGap * 0.5f - blackW * 0.5f),
+            8 to (whiteW * 3f + keyGap * 2f + groupGap + whiteW * 2f + keyGap * 1.5f - blackW * 0.5f),
+            10 to (whiteW * 3f + keyGap * 2f + groupGap + whiteW * 3f + keyGap * 2.5f - blackW * 0.5f),
+        )
+        blackOffsets.forEach { (pc, xOff) ->
             val active = activePitchClass == pc
-            val bw = keyW * 0.62f
             Box(
                 modifier = Modifier
-                    .offset(x = keyW * posSlot - bw / 2f)
-                    .width(bw)
-                    .height(66.dp)
-                    .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp, topStart = 2.dp, topEnd = 2.dp))
-                    .background(if (active) accent else Color(0xFF1A191F))
-                    .border(1.dp, Color(0x40000000), RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                    .offset(x = xOff)
+                    .width(blackW)
+                    .height(blackH)
+                    .shadow(4.dp, RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp, bottomStart = 6.dp, bottomEnd = 6.dp))
+                    .background(if (active) activeFill else Color(0xFF17161C))
+                    .border(
+                        1.dp,
+                        Color(0x55000000),
+                        RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                    )
                     .clickable { onSelectPitchClass(pc) }
                     .padding(bottom = 8.dp),
                 contentAlignment = Alignment.BottomCenter,
@@ -763,6 +1083,34 @@ private fun OneOctavePiano(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WhitePianoKey(
+    width: androidx.compose.ui.unit.Dp,
+    active: Boolean,
+    activeFill: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .width(width)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) activeFill else Color(0xFFF3EFF6))
+            .clickable(onClick = onClick)
+            .padding(bottom = 11.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        if (active) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF15141A)),
+            )
         }
     }
 }
@@ -989,6 +1337,16 @@ fun TrackMenuSheet(
                 label = "Add to playlist",
                 onClick = { vm.openSheet(io.github.abrammaged.rustify.ActiveSheet.AddToPlaylist(track)) },
             )
+            if (!track.uri.startsWith("spotify:local:")) {
+                SheetActionRow(
+                    icon = Icons.Rounded.Download,
+                    label = "Download to device (OGG / FLAC)",
+                    onClick = {
+                        vm.exportTrackToDevice(track)
+                        onDismiss()
+                    },
+                )
+            }
             SheetActionRow(
                 icon = Icons.Rounded.QueuePlayNext,
                 label = "Play next",
@@ -1005,15 +1363,17 @@ fun TrackMenuSheet(
                     onDismiss()
                 },
             )
-            SheetActionRow(
-                icon = Icons.Rounded.Radio,
-                label = "Go to song radio",
-                onClick = {
-                    onDismiss()
-                    vm.setPlayerExpanded(false)
-                    vm.openRadio(track.uri, track.title)
-                },
-            )
+            if (!track.uri.startsWith("spotify:local:")) {
+                SheetActionRow(
+                    icon = Icons.Rounded.Radio,
+                    label = "Go to song radio",
+                    onClick = {
+                        onDismiss()
+                        vm.setPlayerExpanded(false)
+                        vm.openRadio(track.uri, track.title)
+                    },
+                )
+            }
             track.albumUri?.let { albumUri ->
                 SheetActionRow(
                     icon = Icons.Rounded.Album,
